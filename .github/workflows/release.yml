@@ -85,6 +85,8 @@ jobs:
           pattern: release-*
           path: release
           merge-multiple: true
+      - name: Package browser extension
+        run: zip -r release/Shiyin-Browser-Extension.zip browser-extension
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

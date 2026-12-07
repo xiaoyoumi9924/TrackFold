@@ -21,10 +21,10 @@ module.exports = {
     category: 'public.app-category.music', icon: 'desktop/icon.icns',
     identity: '-', hardenedRuntime: false, notarize: false, timestamp: 'none', minimumSystemVersion: '13.0.0',
     artifactName: 'Shiyin-${version}-mac-${arch}.${ext}' },
-  win: { target: [{ target: 'nsis', arch: ['x64'] }], icon: 'desktop/icon.icns',
+  win: { target: [{ target: 'nsis', arch: ['x64'] }], icon: 'desktop/icon.ico',
     artifactName: 'Shiyin-${version}-windows-${arch}.${ext}' },
   linux: { target: [{ target: 'deb', arch: ['x64'] }], executableName: 'shiyin', syncDesktopName: true,
-    category: 'AudioVideo', maintainer: 'xiaoyoumi9924 <311762328+xiaoyoumi9924@users.noreply.github.com>',
+    category: 'AudioVideo', icon: 'desktop/icon.png', maintainer: 'xiaoyoumi9924 <311762328+xiaoyoumi9924@users.noreply.github.com>',
     artifactName: 'Shiyin-${version}-linux-${arch}.${ext}' },
   dmg: { title: '拾音 ${version}' },
 };

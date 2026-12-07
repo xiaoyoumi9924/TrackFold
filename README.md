@@ -10,7 +10,7 @@
 | --- | --- |
 | Windows| [下载 Windows 版（.exe）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Windows-x64.exe) |
 | macOS| [下载 macOS 版（.dmg）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-macOS-Apple-Silicon.dmg) |
-| Linus| [下载 Linux 版（.deb）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Linux-x64.deb) |
+| Linux| [下载 Linux 版（.deb）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Linux-x64.deb) |
 
 安装包内置 FFmpeg 和 FFprobe。抖音链接解析及登录窗口可使用 **Microsoft Edge 或 Google Chrome**。安装任意一个即可，Windows 优先使用 Edge。
 
@@ -31,8 +31,10 @@
 - **音频提取**支持汽水音乐单曲和歌单、抖音视频原声、B 站视频音轨，以及本地音视频批量导入。可选择保留来源音轨，或导出 MP3、M4A。本地批量处理也支持 WAV。
 - **视频保存**支持抖音和 B 站普通视频，B 站可解析分 P，保存为 MP4。
 - **音频剪辑**支持波形选段、试听和淡入淡出。可编辑歌名、歌手与专辑，并嵌入可用封面。
+- **人声分离与响度统一**支持本机分离人声与伴奏音轨，并支持按统一响度导出音频。
 - **歌单整理**支持收藏、自建歌单、连续播放、导出 M3U8 和可移动的歌曲文件夹。
 - **任务管理**支持排队、暂停队列、重试和恢复中断任务。可分别设置音频和视频目录，也可重新关联已移动的文件。
+- **备份与桌面辅助**支持导出与恢复任务记录备份，桌面版支持定时关闭与全局快捷键快速粘贴链接。
 
 ## 使用步骤
 
