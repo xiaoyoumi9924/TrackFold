@@ -10,7 +10,14 @@ test('component check rejects missing and damaged model without starting Python'
   const previous = process.env.SHIYIN_SEPARATOR_RUNTIME;
   process.env.SHIYIN_SEPARATOR_RUNTIME = dir;
   try {
-    assert.equal((await checkSeparationRuntime()).available, false);
+    const missing = await checkSeparationRuntime();
+    assert.equal(missing.available, false);
+    assert.equal(missing.state, 'missing-runtime');
+    if ((process.platform === 'darwin' && process.arch === 'arm64') ||
+        (process.platform === 'linux' && process.arch === 'x64') ||
+        (process.platform === 'win32' && process.arch === 'x64')) {
+      assert.equal(missing.installable, true);
+    }
     await mkdir(path.join(dir, 'bin'));
     await mkdir(path.join(dir, 'models'));
     await symlink(process.execPath, path.join(dir, 'bin/python'));

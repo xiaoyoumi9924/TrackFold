@@ -24,6 +24,12 @@ const runtimeRoot = path.join(
 );
 
 const pythonBuilds = {
+  "darwin-arm64": {
+    archive: `cpython-3.12.12+${release}-aarch64-apple-darwin-install_only.tar.gz`,
+    url: `https://github.com/astral-sh/python-build-standalone/releases/download/${release}/cpython-3.12.12%2B${release}-aarch64-apple-darwin-install_only.tar.gz`,
+    sha256: "95d7666718239b7b2fc94937453ff6689dc4db0daf42263c21ec1f9f41eefb31",
+    executable: "python/bin/python3",
+  },
   "linux-x64": {
     archive: `cpython-3.12.12+${release}-x86_64-unknown-linux-gnu-install_only.tar.gz`,
     url: `https://github.com/astral-sh/python-build-standalone/releases/download/${release}/cpython-3.12.12%2B${release}-x86_64-unknown-linux-gnu-install_only.tar.gz`,
@@ -38,6 +44,7 @@ const pythonBuilds = {
   },
 } as const;
 const torchWheels = {
+  "darwin-arm64": "torch==2.15.0",
   "linux-x64": "https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3",
   "win32-x64": "https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_amd64.whl#sha256=5af9fb357790db09e62484b12032304f046c22c4b1895ca88c4cf5987ea369ca",
 } as const;
@@ -58,6 +65,7 @@ const modelFiles = [
 ] as const;
 
 function buildKey() {
+  if (process.platform === "darwin" && process.arch === "arm64") return "darwin-arm64";
   if (process.platform === "linux" && process.arch === "x64") return "linux-x64";
   if (process.platform === "win32" && process.arch === "x64") return "win32-x64";
 }
@@ -142,7 +150,7 @@ function runInstallerProcess(command: string, args: string[], cwd: string, env: 
 
 async function installRuntime(signal: AbortSignal) {
   const support = supportFiles();
-  if (!support) throw new Error("目前可自动配置人声分离组件的系统是 Windows x64 和 Linux x64。");
+  if (!support) throw new Error("目前可自动配置人声分离组件的系统是 macOS Apple Silicon、Windows x64 和 Linux x64。");
   const destination = process.env.SHIYIN_SEPARATOR_RUNTIME || runtimeRoot;
   const customDestination = !!process.env.SHIYIN_SEPARATOR_RUNTIME;
   const parent = path.dirname(destination);
@@ -191,7 +199,7 @@ async function installRuntime(signal: AbortSignal) {
 }
 
 export async function startSeparationInstallation() {
-  if (!supportFiles()) throw new Error("目前可自动配置人声分离组件的系统是 Windows x64 和 Linux x64。");
+  if (!supportFiles()) throw new Error("目前可自动配置人声分离组件的系统是 macOS Apple Silicon、Windows x64 和 Linux x64。");
   if (installationTask) return { state: "installing", message: installationState?.message || "正在准备人声分离组件…" };
   const current = await checkSeparationRuntime();
   if (current.available) return { state: "available", message: "人声分离组件已就绪。" };
