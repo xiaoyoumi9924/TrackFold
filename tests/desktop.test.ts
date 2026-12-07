@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 const { importLegacy } = createRequire(import.meta.url)('../desktop/migrate.cjs');
 const { resolveDesktopSessionKey } = createRequire(import.meta.url)('../desktop/session-key.cjs');
+const { desktopPreferences } = createRequire(import.meta.url)('../desktop/preferences.cjs');
 function fixture(t: any) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'shiyin-desktop-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -83,4 +84,13 @@ test('desktop session key protects new and legacy keys with safeStorage and fall
   assert.equal(existsSync(path.join(legacyDir, 'session.key.safe')), true);
   assert.equal(existsSync(path.join(legacyDir, 'session.key')), false);
   assert.equal(resolveDesktopSessionKey(legacyDir, mockStorage), migrated);
+});
+test('desktop preferences default closeToTray to true and persist updates', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shiyin-prefs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const prefs = desktopPreferences(dir);
+  assert.deepEqual(prefs.get(), { shortcut: '', closeToTray: true });
+  prefs.write({ closeToTray: false, shortcut: 'CommandOrControl+Shift+S' });
+  const reloaded = desktopPreferences(dir);
+  assert.deepEqual(reloaded.get(), { shortcut: 'CommandOrControl+Shift+S', closeToTray: false });
 });

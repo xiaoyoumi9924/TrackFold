@@ -8,9 +8,9 @@
 
 | 系统 | 下载 |
 | --- | --- |
-| Windows| [下载 Windows 版（.exe）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Windows-x64.exe) |
-| macOS| [下载 macOS 版（.dmg）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-macOS-Apple-Silicon.dmg) |
-| Linux| [下载 Linux 版（.deb）](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Linux-x64.deb) |
+| Windows| [下载 Windows 版（.exe）](https://github.com/xiaoyoumi9924/TrackFold/releases/latest/download/Shiyin-Windows-x64.exe) |
+| macOS| [下载 macOS 版（.dmg）](https://github.com/xiaoyoumi9924/TrackFold/releases/latest/download/Shiyin-macOS-Apple-Silicon.dmg) |
+| Linux| [下载 Linux 版（.deb）](https://github.com/xiaoyoumi9924/TrackFold/releases/latest/download/Shiyin-Linux-x64.deb) |
 
 安装包内置 FFmpeg 和 FFprobe。抖音链接解析及登录窗口可使用 **Microsoft Edge 或 Google Chrome**。安装任意一个即可，Windows 优先使用 Edge。
 
@@ -23,7 +23,7 @@
 
 拾音浏览器扩展可以在抖音和 B 站视频页面直接将音频或视频交给桌面版保存。
 
-1. [下载拾音浏览器扩展](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Browser-Extension.zip)，解压 ZIP，保留其中的 `browser-extension` 文件夹。
+1. [下载拾音浏览器扩展](https://github.com/xiaoyoumi9924/TrackFold/releases/latest/download/Shiyin-Browser-Extension.zip)，解压 ZIP，保留其中的 `browser-extension` 文件夹。
 2. 安装并打开拾音桌面版。在 Microsoft Edge 地址栏输入 `edge://extensions`，开启「开发人员模式」，点击「加载解压缩的扩展」，选择 `browser-extension` 文件夹。
 3. 在 Edge 中打开抖音或 B 站普通视频，点击播放器右上角的保存图标，选择「保存音频」或「保存视频」。浏览器首次询问是否允许打开拾音时，选择允许。
 4. 在拾音桌面版确认保存，再到「任务」查看进度。音频保存为 MP3，视频保存为 MP4，文件位于设置中选择的目录。

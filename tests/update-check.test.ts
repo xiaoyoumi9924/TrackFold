@@ -28,7 +28,7 @@ test("parseReleaseResponse parses valid release payloads and sanitizes untrusted
     "0.7.4",
     {
       tag_name: "v0.7.5",
-      html_url: "https://github.com/xiaoyoumi9924/shiyin/releases/tag/v0.7.5",
+      html_url: "https://github.com/xiaoyoumi9924/TrackFold/releases/tag/v0.7.5",
       published_at: "2026-12-07T12:00:00Z",
     },
     fixedNow,
@@ -37,7 +37,7 @@ test("parseReleaseResponse parses valid release payloads and sanitizes untrusted
     currentVersion: "0.7.4",
     latestVersion: "0.7.5",
     hasUpdate: true,
-    releaseUrl: "https://github.com/xiaoyoumi9924/shiyin/releases/tag/v0.7.5",
+    releaseUrl: "https://github.com/xiaoyoumi9924/TrackFold/releases/tag/v0.7.5",
     publishedAt: "2026-12-07T12:00:00Z",
     checkedAt: "2026-12-07T13:40:00.000Z",
   });
@@ -71,7 +71,7 @@ test("checkForUpdate handles success, rate limiting and network errors", async (
     return new Response(
       JSON.stringify({
         tag_name: "v0.7.5",
-        html_url: "https://github.com/xiaoyoumi9924/shiyin/releases/tag/v0.7.5",
+        html_url: "https://github.com/xiaoyoumi9924/TrackFold/releases/tag/v0.7.5",
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     );

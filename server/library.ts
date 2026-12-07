@@ -14,7 +14,7 @@ export const libraryDefaults: LibrarySettings = {
   embedCover: true,
 };
 export function metadataOf(value: any, fallback: AudioMetadata): AudioMetadata {
-  const field = (key: keyof AudioMetadata, max: number) => {
+  const field = (key: "title" | "artist" | "album" | "year" | "genre" | "comment", max: number) => {
     const text =
       value?.[key] ??
       String(fallback[key] || "")
@@ -28,11 +28,36 @@ export function metadataOf(value: any, fallback: AudioMetadata): AudioMetadata {
       throw new Error("歌曲信息格式无效，请使用单行文字。");
     return text.trim();
   };
-  const result = {
+  const multiline = (key: "lyrics", max: number) => {
+    const raw =
+      value?.[key] ??
+      String(fallback[key] || "")
+        .replace(/\r\n?/g, "\n")
+        .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+        .slice(0, max);
+    if (typeof raw !== "string")
+      throw new Error("歌词格式无效，请使用纯文本或 LRC 歌词。");
+    const normalized = raw.replace(/\r\n?/g, "\n");
+    if (
+      normalized.length > max ||
+      /[\u0000-\u0008\u000b-\u001f\u007f]/.test(normalized)
+    )
+      throw new Error("歌词内容过长或包含无效控制字符。");
+    return normalized.trim();
+  };
+  const result: AudioMetadata = {
     title: field("title", 300),
     artist: field("artist", 300),
     album: field("album", 300),
   };
+  const year = field("year", 32);
+  const genre = field("genre", 100);
+  const comment = field("comment", 500);
+  const lyrics = multiline("lyrics", 65536);
+  if (year) result.year = year;
+  if (genre) result.genre = genre;
+  if (comment) result.comment = comment;
+  if (lyrics) result.lyrics = lyrics;
   if (!result.title) throw new Error("请填写歌曲标题。");
   return result;
 }

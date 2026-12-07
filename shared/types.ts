@@ -35,6 +35,10 @@ export interface Resource {
   artist: string;
   cover?: string;
   album?: string;
+  year?: string;
+  genre?: string;
+  comment?: string;
+  lyrics?: string;
   duration: number;
   expectedDuration?: number;
   completeness: Completeness;
@@ -99,6 +103,10 @@ export interface AudioMetadata {
   title: string;
   artist: string;
   album?: string;
+  year?: string;
+  genre?: string;
+  comment?: string;
+  lyrics?: string;
 }
 export interface ClipRange {
   start: number;

@@ -6,6 +6,7 @@ export type GeneralPreferences = {
   loginStatus?: string;
   shortcut: string;
   shortcutActive: boolean;
+  closeToTray: boolean;
 };
 const bridge = () => (window as typeof window & { shiyinDesktop?: {
   preferences: (patch?: Partial<GeneralPreferences>) => Promise<GeneralPreferences>;

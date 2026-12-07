@@ -1,5 +1,5 @@
-export const RELEASE_API_URL = "https://api.github.com/repos/xiaoyoumi9924/shiyin/releases/latest";
-export const RELEASE_PAGE_URL = "https://github.com/xiaoyoumi9924/shiyin/releases/latest";
+export const RELEASE_API_URL = "https://api.github.com/repos/xiaoyoumi9924/TrackFold/releases/latest";
+export const RELEASE_PAGE_URL = "https://github.com/xiaoyoumi9924/TrackFold/releases/latest";
 
 export interface UpdateCheckResult {
   currentVersion: string;
@@ -79,7 +79,7 @@ export function sanitizeReleaseUrl(url: unknown): string {
       !parsed.username &&
       !parsed.password &&
       !parsed.port &&
-      parsed.pathname.startsWith("/xiaoyoumi9924/shiyin/releases/")
+      parsed.pathname.startsWith("/xiaoyoumi9924/TrackFold/releases/")
     ) {
       return parsed.toString();
     }

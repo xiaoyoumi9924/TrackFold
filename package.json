@@ -1,6 +1,6 @@
 {
   "name": "shiyin-local",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -47,6 +47,6 @@
   "main": "desktop/main.cjs",
   "desktopName": "shiyin.desktop",
   "description": "拾音：汽水音乐与抖音视频本地音频工具",
-  "homepage": "https://github.com/xiaoyoumi9924/shiyin",
+  "homepage": "https://github.com/xiaoyoumi9924/TrackFold",
   "author": "xiaoyoumi9924"
 }

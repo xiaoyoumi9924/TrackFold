@@ -23,11 +23,57 @@ function qualityLabel(value: string) {
   );
 }
 
+function formatLrcTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms));
+  const minutes = Math.floor(safe / 60000);
+  const seconds = Math.floor((safe % 60000) / 1000);
+  const centiseconds = Math.floor((safe % 1000) / 10);
+  return `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centiseconds).padStart(2, "0")}]`;
+}
+
+export function extractQishuiLyrics(lyric: any): string | undefined {
+  if (!lyric) return undefined;
+  if (typeof lyric === "string") {
+    const cleaned = lyric.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+    return cleaned || undefined;
+  }
+  if (typeof lyric.content === "string" && lyric.content.trim()) {
+    const cleaned = lyric.content.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+    if (cleaned) return cleaned;
+  }
+  if (Array.isArray(lyric.sentences) && lyric.sentences.length) {
+    const lines = lyric.sentences
+      .map((item: any) => {
+        const text = typeof item?.text === "string" ? item.text.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").trim() : "";
+        if (!text) return "";
+        const startMs = Number(item?.startMs ?? item?.start_ms ?? item?.time);
+        return Number.isFinite(startMs) && startMs >= 0 ? `${formatLrcTimestamp(startMs)}${text}` : text;
+      })
+      .filter(Boolean);
+    if (lines.length) return lines.join("\n");
+  }
+  return undefined;
+}
+
+function extractReleaseYear(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    const year = new Date(ms).getUTCFullYear();
+    if (year >= 1900 && year <= 2100) return String(year);
+  }
+  if (typeof value === "string") {
+    const match = value.match(/\b(19\d{2}|20\d{2}|2100)\b/);
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
 export function buildQishuiPlan(
   track: any,
   player: any,
   origin: "seo" | "account",
   additionalNote = "",
+  lyric?: any,
 ): Plan {
   const model = modelOf(player?.video_model);
   if (!track?.name || !model?.video_list?.length) {
@@ -90,6 +136,9 @@ export function buildQishuiPlan(
   const expiries = [Number(player.expire_at), Number(model.url_expire)]
     .filter((x) => x > 1e9)
     .map((x) => (x < 1e12 ? x * 1000 : x));
+  const albumName = typeof track.album?.name === "string" ? track.album.name.trim() : "";
+  const releaseYear = extractReleaseYear(track.album?.release_date ?? track.release_date);
+  const lyricsText = extractQishuiLyrics(lyric ?? track.lyric);
   return {
     resource: {
       token: randomUUID(),
@@ -98,6 +147,9 @@ export function buildQishuiPlan(
       title: track.name,
       artist: (track.artists || []).map((a: any) => a.name).join(" / "),
       cover: coverOf(track.album?.url_cover),
+      ...(albumName ? { album: albumName } : {}),
+      ...(releaseYear ? { year: releaseYear } : {}),
+      ...(lyricsText ? { lyrics: lyricsText } : {}),
       duration,
       expectedDuration: full,
       completeness: state,
@@ -163,6 +215,7 @@ async function readQishuiAccountPlan(
   cookie: string,
   signal?: AbortSignal,
   base?: Plan,
+  lyric?: any,
 ) {
   const query = new URLSearchParams({
     aid: "386088",
@@ -185,7 +238,7 @@ async function readQishuiAccountPlan(
   for (const info of infos) {
     if (!accountPlayerMatches(track, info)) continue;
     try {
-      const plan = buildQishuiPlan(track, info, "account");
+      const plan = buildQishuiPlan(track, info, "account", "", lyric);
       if (
         !base ||
         (plan.resource.duration >= base.resource.duration - 0.5 &&
@@ -208,6 +261,7 @@ export async function resolveQishuiTrack(
 ): Promise<Plan> {
   if (!/^[1-9]\d{5,24}$/.test(trackId)) throw new Error("歌曲编号无效。");
   let track: any;
+  let seoLyric: any;
   let base: Plan | undefined;
   let publicError: unknown;
   let originalCandidate = false;
@@ -219,10 +273,11 @@ export async function resolveQishuiTrack(
       )
     ).json()) as any;
     originalCandidate = seo.status_code === 1000091;
+    seoLyric = seo.lyric ?? seo.seo_track?.lyric;
     if (seo.seo_track?.track?.id === trackId) {
       track = seo.seo_track.track;
       originalCandidate ||= track.media_type === "ugc_clip";
-      base = buildQishuiPlan(track, seo.track_player, "seo");
+      base = buildQishuiPlan(track, seo.track_player, "seo", "", seoLyric);
     }
   } catch (error) {
     signal?.throwIfAborted();
@@ -246,6 +301,7 @@ export async function resolveQishuiTrack(
           cookie,
           signal,
           base,
+          seoLyric,
         );
         if (plan) return plan;
       } catch (error) {

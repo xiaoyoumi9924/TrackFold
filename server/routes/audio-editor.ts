@@ -104,6 +104,10 @@ export function createAudioEditorRouter(deps: AudioEditorRouterDeps) {
         title: organizing ? parent.title : `${parent.title}（片段）`,
         artist: parent.artist,
         album: parent.metadata?.album,
+        year: parent.metadata?.year,
+        genre: parent.metadata?.genre,
+        comment: parent.metadata?.comment,
+        lyrics: organizing ? parent.metadata?.lyrics : undefined,
       });
       const existing = [...deps.jobs.values()].find(
         (j) =>

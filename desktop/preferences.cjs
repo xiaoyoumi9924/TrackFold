@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const defaults = { shortcut: '' };
+const defaults = { shortcut: '', closeToTray: true };
 function desktopPreferences(directory) {
   const file = path.join(directory, 'preferences.json');
   let settings = defaults;

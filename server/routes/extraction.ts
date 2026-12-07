@@ -54,6 +54,13 @@ export function createExtractionRouter(deps: ExtractionRouterDeps) {
       if (!req.file) throw new Error("请选择音频或视频文件。");
       const info = await probe(req.file.path);
       const name = Buffer.from(req.file.originalname, "latin1").toString("utf8");
+      const lyricsTag =
+        info.tags.lyrics ||
+        info.tags["lyrics-chi"] ||
+        info.tags["lyrics-eng"] ||
+        info.tags["lyrics-xxx"] ||
+        info.tags.unsyncedlyrics ||
+        "";
       const plan: Plan = {
         resource: {
           token: randomUUID(),
@@ -62,6 +69,10 @@ export function createExtractionRouter(deps: ExtractionRouterDeps) {
           title: info.tags.title || path.parse(name).name,
           artist: info.tags.artist || "本地文件",
           album: info.tags.album || "",
+          ...(info.tags.date || info.tags.year ? { year: info.tags.date || info.tags.year } : {}),
+          ...(info.tags.genre ? { genre: info.tags.genre } : {}),
+          ...(info.tags.comment ? { comment: info.tags.comment } : {}),
+          ...(lyricsTag ? { lyrics: lyricsTag } : {}),
           duration: info.duration,
           completeness: "full",
           note: "从你选择的本地文件中提取音轨。",

@@ -963,6 +963,10 @@ function createJob(
     title: plan.resource.title,
     artist: plan.resource.artist === "本地文件" ? "" : plan.resource.artist,
     album: plan.resource.album || "",
+    year: plan.resource.year,
+    genre: plan.resource.genre,
+    comment: plan.resource.comment,
+    lyrics: plan.resource.lyrics,
   });
   const existing = [...jobs.values()].find(j => {
     if (["completed", "failed", "cancelled"].includes(j.status)) return false;

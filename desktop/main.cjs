@@ -1,4 +1,4 @@
-const { app, BrowserWindow, utilityProcess, ipcMain, dialog, shell, Menu, session, screen, Notification, globalShortcut, clipboard, powerMonitor, safeStorage } = require('electron');
+const { app, BrowserWindow, utilityProcess, ipcMain, dialog, shell, Menu, Tray, nativeImage, session, screen, Notification, globalShortcut, clipboard, powerMonitor, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, randomUUID } = require('node:crypto');
@@ -17,7 +17,7 @@ fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
 const data = path.join(userData, 'data');
 const runtimeFile = path.join(userData, 'runtime.json');
 const preferences = desktopPreferences(userData);
-let child, window, origin = '', stopping = false, quitting = false, quitPending = false, importing = false;
+let child, window, tray, trayHintShown = false, origin = '', stopping = false, quitting = false, quitPending = false, importing = false;
 let verificationWindow;
 const taskNotifications = new Set();
 const handoffs = createHandoffQueue({
@@ -309,9 +309,58 @@ function registerShortcut(next, save = false) {
   if (shortcut) globalShortcut.unregister(shortcut);
   shortcut = next;
 }
+function setupTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  try {
+    const raw = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    if (raw.isEmpty()) return undefined;
+    const size = mac ? 18 : 16;
+    tray = new Tray(raw.resize({ width: size, height: size }));
+    tray.setToolTip('拾音');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示拾音', click: () => reveal() },
+      { label: '粘贴剪贴板链接', click: () => void activatePaste() },
+      { type: 'separator' },
+      { label: '设置…', click: () => reveal({ type: 'settings' }) },
+      { type: 'separator' },
+      { label: '退出拾音', click: () => void requestQuit() },
+    ]));
+    if (!mac) tray.on('click', () => reveal());
+    tray.on('double-click', () => reveal());
+    return tray;
+  } catch (error) {
+    log(`未能创建系统托盘：${error.message}`);
+    return undefined;
+  }
+}
+function destroyTray() {
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = undefined;
+}
+function minimizeToTray() {
+  if (!window || window.isDestroyed() || !preferences.get().closeToTray) return false;
+  if (!setupTray()) return false;
+  window.hide();
+  if (!trayHintShown && Notification.isSupported()) {
+    trayHintShown = true;
+    try {
+      const notice = new Notification({
+        title: '拾音已最小化到系统托盘',
+        body: '后台将继续运行提取与人声分离任务，可从托盘图标重新打开或退出。',
+      });
+      taskNotifications.add(notice);
+      notice.on('close', () => taskNotifications.delete(notice));
+      notice.on('failed', () => taskNotifications.delete(notice));
+      notice.on('click', () => { reveal(); taskNotifications.delete(notice); });
+      notice.show();
+    } catch { /* ignore notification errors */ }
+  }
+  return true;
+}
 function generalSettings() {
   const login = supportsLoginItem ? app.getLoginItemSettings() : undefined;
-  return { shortcut: preferences.get().shortcut, loginSupported: !!login, shortcutActive: !!shortcut,
+  const current = preferences.get();
+  return { shortcut: current.shortcut, closeToTray: !!current.closeToTray, loginSupported: !!login, shortcutActive: !!shortcut,
     openAtLogin: login?.openAtLogin || false, loginStatus: login?.status };
 }
 function updateGeneral(patch) {
@@ -322,6 +371,11 @@ function updateGeneral(patch) {
       throw new Error('系统没有应用开机自启动设置，请检查系统的启动应用权限。');
   }
   if (patch?.shortcut !== undefined) registerShortcut(patch.shortcut, true);
+  if (typeof patch?.closeToTray === 'boolean') {
+    preferences.write({ closeToTray: patch.closeToTray });
+    if (patch.closeToTray) setupTray();
+    else destroyTray();
+  }
   return generalSettings();
 }
 function openExternal(url) {
@@ -347,7 +401,7 @@ else {
   app.on('open-url', (event, url) => { event.preventDefault(); acceptLink(url); });
   app.on('second-instance', (_event, argv) => { const links = argv.filter(arg => arg.startsWith('shiyin-audio:')); for (const arg of links) acceptLink(arg); if (!links.length) reveal(); });
   app.on('activate', () => { if (window?.webContents.getURL()) reveal(); });
-  app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('will-quit', () => { globalShortcut.unregisterAll(); destroyTray(); });
   app.on('before-quit', event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });
   app.whenReady().then(async () => {
     app.setName('拾音');
@@ -389,7 +443,11 @@ else {
         backgroundColor: '#201818', show: false,
         webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
       });
-      window.on('close', event => { if (!quitting) { event.preventDefault(); void requestQuit(); } });
+      window.on('close', event => {
+        if (quitting) return;
+        event.preventDefault();
+        if (!minimizeToTray()) void requestQuit();
+      });
       window.webContents.on('will-navigate', (event, url) => { if (new URL(url).origin !== origin) { event.preventDefault(); openExternal(url); } });
       window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
       window.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -399,6 +457,7 @@ else {
         { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }] },
       ]));
       const general = preferences.get();
+      if (general.closeToTray) setupTray();
       try { registerShortcut(general.shortcut); }
       catch (error) { log(error.message); }
       await window.loadURL(origin);

@@ -153,6 +153,22 @@ export async function convert(
   }
   if (options.loudnessFilter) filters.push(options.loudnessFilter);
   const metadata = options.metadata || { title, artist: "" };
+  const metadataArgs: string[] = [
+    "-metadata",
+    `title=${metadata.title || ""}`,
+    "-metadata",
+    `artist=${metadata.artist || ""}`,
+    "-metadata",
+    `album=${metadata.album || ""}`,
+  ];
+  if (metadata.year) metadataArgs.push("-metadata", `date=${metadata.year}`);
+  if (metadata.genre) metadataArgs.push("-metadata", `genre=${metadata.genre}`);
+  if (metadata.comment) metadataArgs.push("-metadata", `comment=${metadata.comment}`);
+  if (metadata.lyrics) {
+    metadataArgs.push("-metadata", `lyrics=${metadata.lyrics}`);
+  } else if (options.clip) {
+    metadataArgs.push("-metadata", "lyrics=");
+  }
   const artwork = options.artwork && supportsAttachedCover(format);
   await run(
     "ffmpeg",
@@ -181,12 +197,9 @@ export async function convert(
         : ["-map", "0:a:0", "-vn"]),
       ...(filters.length ? ["-af", filters.join(",")] : []),
       ...codec,
+      ...(format === "mp3" ? ["-id3v2_version", "3"] : []),
       ...(options.loudnessFilter ? ["-ar", "44100"] : []),
-      ...Object.entries(metadata).flatMap(([key, value]) => [
-        "-metadata",
-        `${key}=${value || ""}`,
-      ]),
-      ...(options.clip ? ["-metadata", "lyrics="] : []),
+      ...metadataArgs,
       "-progress",
       "pipe:1",
       output,

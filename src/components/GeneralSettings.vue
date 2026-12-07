@@ -31,6 +31,11 @@ async function toggleLogin(event: Event) {
   await load({ openAtLogin: input.checked });
   input.checked = !!settings.value?.openAtLogin;
 }
+async function toggleCloseToTray(event: Event) {
+  const input = event.target as HTMLInputElement;
+  await load({ closeToTray: input.checked });
+  input.checked = !!settings.value?.closeToTray;
+}
 function toggleRecording() {
   if (busy.value) return;
   recording.value = !recording.value;
@@ -81,6 +86,13 @@ onUnmounted(() => { window.removeEventListener("focus", refresh); clearInterval(
         <input type="checkbox" :checked="settings.openAtLogin" :disabled="busy || recording || !settings.loginSupported" @change="toggleLogin" />
       </label>
       <p v-if="settings.loginStatus === 'requires-approval'" class="settings-inline-error" role="status">请在系统设置的「登录项」中允许拾音。</p>
+      <label class="settings-switch-row">
+        <div class="settings-control-copy">
+          <span>关闭窗口时最小化到系统托盘</span>
+          <small>后台继续运行音频提取与人声分离任务，可从托盘图标重新打开或退出。</small>
+        </div>
+        <input type="checkbox" :checked="settings.closeToTray" :disabled="busy || recording" @change="toggleCloseToTray" />
+      </label>
       <div class="settings-shortcut-row">
         <div class="settings-control-copy">
           <span>快捷启动</span>

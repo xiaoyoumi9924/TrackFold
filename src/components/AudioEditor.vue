@@ -14,7 +14,20 @@ const start = ref(0),
 const organizing = props.mode === "organize";
 const title = ref(organizing ? props.job.title : `${props.job.title}（片段）`),
   artist = ref(props.job.artist),
-  album = ref(props.job.metadata?.album || "");
+  album = ref(props.job.metadata?.album || ""),
+  year = ref(props.job.metadata?.year || ""),
+  genre = ref(props.job.metadata?.genre || ""),
+  comment = ref(props.job.metadata?.comment || ""),
+  lyrics = ref(organizing ? props.job.metadata?.lyrics || "" : "");
+const lrcInput = ref<HTMLInputElement>();
+async function importLrc(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  const text = await file.text();
+  lyrics.value = text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").slice(0, 65536).trim();
+}
 const outputDir = ref("");
 const format = ref("mp3"),
   loop = ref(false),
@@ -123,7 +136,15 @@ async function save() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         format: format.value,
-        metadata: { title: title.value, artist: artist.value, album: album.value },
+        metadata: {
+          title: title.value,
+          artist: artist.value,
+          album: album.value,
+          ...(year.value.trim() ? { year: year.value.trim() } : {}),
+          ...(genre.value.trim() ? { genre: genre.value.trim() } : {}),
+          ...(comment.value.trim() ? { comment: comment.value.trim() } : {}),
+          ...(lyrics.value.trim() ? { lyrics: lyrics.value.trim() } : {}),
+        },
         clip: { start: start.value, end: end.value, fadeIn: fadeIn.value, fadeOut: fadeOut.value },
       }),
     });
@@ -275,7 +296,20 @@ onUnmounted(stop);
           <option value="mp3">MP3</option>
           <option v-if="!organizing" value="wav">WAV · 剪辑素材</option>
         </select></label
-      >
+      ><label>年份（可选）<input v-model="year" maxlength="32" placeholder="如 2024" /></label
+      ><label>流派（可选）<input v-model="genre" maxlength="100" placeholder="如 流行 / 民谣" /></label
+      ><label class="full-span">备注（可选）<input v-model="comment" maxlength="500" placeholder="附加说明或来源备注" /></label
+      ><label class="full-span">
+        <span class="lyrics-header">
+          <span>歌词（LRC，可选）</span>
+          <span class="lyrics-actions">
+            <button type="button" class="link-btn" @click="lrcInput?.click()">导入 .lrc</button>
+            <button v-if="lyrics.trim()" type="button" class="link-btn" @click="lyrics = ''">清空</button>
+          </span>
+        </span>
+        <input ref="lrcInput" type="file" accept=".lrc,.txt,text/plain" hidden @change="importLrc" />
+        <textarea v-model="lyrics" rows="3" maxlength="65536" placeholder="粘贴或导入 LRC 歌词，导出 MP3 / M4A 时将自动内嵌" />
+      </label>
     </div>
     <p v-if="organizing && format === 'original'" class="editor-note" role="status">
       {{ checkingCodec ? "正在检测来源音轨…" : codecError || originalAudioNote(sourceCodec) }}
@@ -374,7 +408,8 @@ label {
   font-weight: 500;
 }
 input:not([type="checkbox"]):not([type="range"]),
-select {
+select,
+textarea {
   min-width: 0;
   width: 100%;
   min-height: 40px;
@@ -384,6 +419,35 @@ select {
   font: inherit;
   background: var(--field-surface);
   color: var(--ink);
+}
+textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+.full-span {
+  grid-column: 1 / -1;
+}
+.lyrics-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.lyrics-actions {
+  display: flex;
+  gap: 10px;
+}
+.link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  padding: 0;
+}
+.link-btn:hover {
+  text-decoration: underline;
 }
 input[type="range"] {
   width: 100%;

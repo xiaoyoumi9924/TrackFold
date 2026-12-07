@@ -10,6 +10,7 @@ import {
   outputTitle,
 } from "../server/library.ts";
 import { run, probe, convert, prepareArtwork } from "../server/media.ts";
+import { extractQishuiLyrics } from "../server/providers/qishui.ts";
 import type { Job, Resource } from "../shared/types.ts";
 import { actualExtension, originalAudioOutput, originalAudioNote } from "../shared/preferences.ts";
 
@@ -266,4 +267,63 @@ test("original export preserves PCM, Opus and Vorbis packets and names the AAC f
   assert.deepEqual(originalAudioOutput("pcm_s16be"), { extension: "m4a", copy: false });
   assert.match(originalAudioNote("pcm_s16be"), /M4A（AAC 192 kbps）/);
   assert.equal((await convert(aiff, fallback, "m4a", "输出提示", 1, signal, () => {}, true)).codec, "aac");
+});
+
+test("extended metadata and LRC lyrics validate cleanly and embed into MP3 and M4A", async (t) => {
+  const lrcFromSentences = extractQishuiLyrics({
+    sentences: [
+      { startMs: 1250, text: "第一句歌词" },
+      { start_ms: 65080, text: "第二句歌词" },
+    ],
+  });
+  assert.equal(lrcFromSentences, "[00:01.25]第一句歌词\n[01:05.08]第二句歌词");
+
+  const meta = metadataOf(
+    {
+      title: "晴天",
+      artist: "周杰伦",
+      album: "叶惠美",
+      year: "2003",
+      genre: "流行",
+      comment: "拾音整理",
+      lyrics: "[00:01.25]第一句歌词\r\n[01:05.08]第二句歌词\r\n",
+    },
+    { title: "fallback", artist: "" },
+  );
+  assert.deepEqual(meta, {
+    title: "晴天",
+    artist: "周杰伦",
+    album: "叶惠美",
+    year: "2003",
+    genre: "流行",
+    comment: "拾音整理",
+    lyrics: "[00:01.25]第一句歌词\n[01:05.08]第二句歌词",
+  });
+  assert.throws(
+    () => metadataOf({ title: "歌", artist: "", lyrics: "bad\u0007control" }, { title: "歌", artist: "" }),
+    /无效控制字符/,
+  );
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "shiyin-lyrics-embed-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const signal = AbortSignal.timeout(30000);
+  const source = path.join(directory, "source.wav");
+  await run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", source], signal);
+
+  for (const format of ["mp3", "m4a"] as const) {
+    const out = path.join(directory, `out.${format}`);
+    const probed = await convert(source, out, format, meta.title, 2, signal, () => {}, false, { metadata: meta });
+    assert.equal(probed.tags.title, "晴天");
+    assert.equal(probed.tags.artist, "周杰伦");
+    assert.equal(probed.tags.album, "叶惠美");
+    assert.equal(probed.tags.date, "2003");
+    assert.equal(probed.tags.genre, "流行");
+    assert.equal(probed.tags.comment, "拾音整理");
+    const embeddedLyrics =
+      probed.tags.lyrics ||
+      probed.tags["lyrics-xxx"] ||
+      probed.tags["lyrics-eng"] ||
+      Object.entries(probed.tags).find(([k]) => k.startsWith("lyrics"))?.[1];
+    assert.equal(embeddedLyrics, meta.lyrics, `${format} should embed LRC lyrics`);
+  }
 });
