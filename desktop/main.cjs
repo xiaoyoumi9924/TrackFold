@@ -394,7 +394,7 @@ else {
       window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
       window.webContents.on('will-attach-webview', event => event.preventDefault());
       Menu.setApplicationMenu(Menu.buildFromTemplate([
-        { label: '拾音', submenu: [{ role: 'about', label: '关于拾音' }, { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => reveal({type:'settings'}) }, { type: 'separator' }, { label: '退出拾音', accelerator: 'CmdOrCtrl+Q', click: () => void requestQuit() }] },
+        { label: '拾音', submenu: [{ role: 'about', label: '关于拾音' }, { label: '检查更新…', click: () => reveal({ type: 'settings', section: 'general' }) }, { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => reveal({ type: 'settings' }) }, { label: '粘贴剪贴板链接', accelerator: 'CmdOrCtrl+Shift+V', click: () => void activatePaste() }, { type: 'separator' }, { label: '退出拾音', accelerator: 'CmdOrCtrl+Q', click: () => void requestQuit() }] },
         { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
         { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }] },
       ]));

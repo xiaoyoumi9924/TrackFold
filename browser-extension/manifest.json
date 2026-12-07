@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "拾音 · 视频音频助手",
-  "version": "0.7.0",
+  "version": "0.7.5",
   "description": "将抖音和 B 站的视频或音频交给拾音保存。",
   "action": { "default_title": "拾音 · 使用说明", "default_popup": "popup.html" },
   "content_scripts": [

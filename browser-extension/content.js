@@ -34,6 +34,7 @@
   notice.className = 'shiyin-audio-notice';
   notice.setAttribute('role', 'status');
   let timer;
+  let followUpTimer;
   const recentSubmissions = new Map();
   let visibleVideoId = null;
   let menuVideoId = null;
@@ -44,6 +45,7 @@
     if (restoreFocus && !button.hidden) button.focus();
   }
   function message(text) {
+    clearTimeout(followUpTimer);
     notice.textContent = text;
     notice.classList.add('visible');
     clearTimeout(timer);
@@ -112,6 +114,11 @@
     a.href = `shiyin-audio://${bili ? 'bilibili' : 'douyin'}/${kind === 'video' ? 'video' : 'download'}?id=${id}${bili ? `&p=${part}` : ''}`;
     a.click();
     message(kind === 'video' ? '已请求打开拾音，请在应用中确认保存视频。水印以实际画面为准。' : '已请求打开拾音。请允许浏览器打开应用，并在拾音中确认保存音频。');
+    followUpTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible' && menu.hidden) {
+        message('已发送给拾音。若未弹出应用，请先打开拾音桌面版，并允许浏览器唤起。');
+      }
+    }, 1800);
   }
   button.addEventListener('click', event => {
     event.stopPropagation();

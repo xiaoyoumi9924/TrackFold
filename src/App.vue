@@ -600,7 +600,7 @@ function wakePolling() {
 
 onMounted(async () => {
   removeDesktopActions = onDesktopAction(action => {
-    if (action.type === "settings") openSettings(lastSettingsSection());
+    if (action.type === "settings") openSettings(action.section || lastSettingsSection());
     if (action.type === "paste" && action.text) {
       page.value = "workspace";
       mode.value = "link";

@@ -72,6 +72,10 @@ await copyFile(path.join('vendor/sources', ffmpegArchive), path.join(bundledSour
 await copyFile('vendor/sources/lame-3.100.tar.gz', 'desktop-build/licenses/sources/lame-3.100.tar.gz');
 await copyFile('scripts/build-media.sh', 'desktop-build/licenses/build-media.sh');
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+const extensionManifest = JSON.parse(await readFile('browser-extension/manifest.json', 'utf8'));
+if (extensionManifest.version !== pkg.version) {
+  throw new Error(`浏览器扩展版本（${extensionManifest.version}）与主应用版本（${pkg.version}）不一致。`);
+}
 await writeFile('desktop-build/licenses/README.txt', [
   '# 拾音桌面版组件', '',
   `FFmpeg / FFprobe ${ffmpegVersion} 采用 LGPL-2.1-or-later，未启用 GPL 或 nonfree。`,

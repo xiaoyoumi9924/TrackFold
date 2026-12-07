@@ -1,7 +1,7 @@
 import type { AudioMetadata, LibrarySettings } from "./types.ts";
 
 export type DesktopAction =
-  | { type: "settings" }
+  | { type: "settings"; section?: "general" | "files" | "notifications" | "accounts" | "separation" | "maintenance" }
   | { type: "paste"; text: string }
   | { type: "timer"; deadline: number | null }
   | { type: "stop-playback" };
