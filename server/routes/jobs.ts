@@ -5,6 +5,7 @@ import path from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { AudioQueueState, Job, LibrarySettings } from "../../shared/types.ts";
 import type { CompletionTracker } from "../completion-notifications.ts";
+import type { EventBus } from "../events.ts";
 import { desktopOpenPath, parentPort } from "../desktop-bridge.ts";
 import { outputTitle } from "../library.ts";
 import { probe, run } from "../media.ts";
@@ -74,6 +75,7 @@ export interface JobsRouterDeps {
   retryRemote: (job: Job) => Promise<Job>;
   readableError: (error: unknown) => string;
   openFolder: (directory: string) => Promise<void>;
+  events?: EventBus;
 }
 
 export function createJobsRouter(deps: JobsRouterDeps) {
@@ -87,6 +89,7 @@ export function createJobsRouter(deps: JobsRouterDeps) {
     }
     deps.setQueuePaused(req.body.paused);
     if (!deps.getQueuePaused()) deps.drain();
+    deps.events?.emit("queue");
     res.json(deps.audioQueueState());
   });
 
@@ -142,6 +145,7 @@ export function createJobsRouter(deps: JobsRouterDeps) {
         deps.jobs.delete(id);
         tracker?.remove(id);
       }
+      deps.events?.emit("jobs");
       res.json({ removed: unique.length });
     } catch (error) {
       next(error);
@@ -394,9 +398,11 @@ export function createJobsRouter(deps: JobsRouterDeps) {
           separationBusy = false;
           deps.decActive();
           deps.running.delete(task);
+          deps.events?.emit("queue");
           deps.drain();
         });
       deps.running.add(task);
+      deps.events?.emit("queue");
       res.status(202).json({ jobs: stems.map(deps.publicJob) });
     } catch (error) {
       next(error);

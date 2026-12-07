@@ -7,6 +7,7 @@ import { chooseNative, nativePicker } from "../native-picker.ts";
 import { douyinBrowsers } from "../douyin-browser.ts";
 import { checkSeparationRuntime, startSeparationInstallation } from "../separation.ts";
 import { checkForUpdate } from "../update-check.ts";
+import type { EventBus } from "../events.ts";
 import { run } from "../media.ts";
 import { parentPort } from "../desktop-bridge.ts";
 import type { CompletionTracker } from "../completion-notifications.ts";
@@ -18,6 +19,7 @@ export interface StorageRouterDeps {
   getNotificationsEnabled: () => boolean;
   setNotificationsEnabled: (enabled: boolean) => void;
   getCompletionTracker: () => CompletionTracker | undefined;
+  events: EventBus;
 }
 
 export function storageKind(value: unknown): StorageKind {
@@ -58,6 +60,8 @@ export function createStorageRouter(deps: StorageRouterDeps) {
       nativePicker,
     });
   });
+
+  router.get("/api/events", (req, res) => deps.events.subscribe(req, res));
 
   router.get("/api/update-check", async (_, res, next) => {
     try {
@@ -112,7 +116,11 @@ export function createStorageRouter(deps: StorageRouterDeps) {
     res.json(await checkSeparationRuntime()),
   );
   router.post("/api/separation/install", async (_, res, next) => {
-    try { res.status(202).json(await startSeparationInstallation()); }
+    try {
+      const result = await startSeparationInstallation();
+      deps.events.emit("separation");
+      res.status(202).json(result);
+    }
     catch (error) { next(error); }
   });
 

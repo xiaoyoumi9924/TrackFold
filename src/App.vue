@@ -29,6 +29,7 @@ import { useVideos } from "./composables/useVideos";
 import { usePlaylists } from "./composables/usePlaylists";
 import { useJobs } from "./composables/useJobs";
 import { usePolling } from "./composables/usePolling";
+import { useEventStream } from "./composables/useEventStream";
 import {
   AudioLines,
   ArrowDownToLine,
@@ -349,6 +350,14 @@ function invalidateResource() {
 function discardUpload(uploaded: Resource) {
   void api(`/api/uploads/${encodeURIComponent(uploaded.token)}`, { method: "DELETE" }).catch(() => {});
 }
+watch(input, () => {
+  invalidateResource();
+  error.value = "";
+}, { flush: "sync" });
+watch(mode, () => {
+  invalidateResource();
+  error.value = "";
+}, { flush: "sync" });
 watch(localBatchMode, () => {
   if (mode.value !== "file") return;
   invalidateResource();
@@ -549,6 +558,24 @@ function hasActiveWork() {
   const videoActive = watchingVideos.value && videos.value.some(task => task.status === "queued" || task.status === "working");
   return activeJobs.value.length > 0 || videoActive || accountPending();
 }
+let eventRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleEventRefresh() {
+  if (document.hidden || eventRefreshTimer) return;
+  eventRefreshTimer = setTimeout(() => {
+    eventRefreshTimer = undefined;
+    if (!document.hidden) void refresh();
+  }, 60);
+}
+const eventStream = useEventStream({
+  onJobs: scheduleEventRefresh,
+  onQueue: scheduleEventRefresh,
+  onVideos: () => {
+    if (!document.hidden && watchingVideos.value) void refreshVideos();
+  },
+  onAccounts: () => {
+    if (!document.hidden && page.value === "settings") void loadSettings().catch(() => {});
+  },
+});
 const polling = usePolling({
   tick: async () => {
     const tasks: Promise<unknown>[] = [refresh()];
@@ -565,6 +592,7 @@ const polling = usePolling({
   },
   hasActiveWork,
   hasFastPollWork: accountPending,
+  sseConnected: eventStream.connected,
 });
 function wakePolling() {
   polling.wakePolling();
@@ -597,11 +625,14 @@ onMounted(async () => {
   void api("/api/discovery/batches").then((history: { id: string; needsAttention?: boolean }[]) => {
     if (!initialDiscoveryBatch.value) initialDiscoveryBatch.value = history.find(batch => batch.needsAttention)?.id || "";
   }).catch(() => {});
+  eventStream.connect();
   polling.start();
 });
 onUnmounted(() => {
+  eventStream.disconnect();
   polling.dispose();
   removeDesktopActions?.();
+  clearTimeout(eventRefreshTimer);
   clearTimeout(noticeTimer);
 });
 </script>

@@ -62,6 +62,7 @@ import { createExtractionRouter } from "./routes/extraction.ts";
 import { createAudioEditorRouter } from "./routes/audio-editor.ts";
 import { createRecoveryRouter } from "./routes/recovery.ts";
 import { createJobsRouter } from "./routes/jobs.ts";
+import { createEventBus } from "./events.ts";
 
 const root = process.env.SHIYIN_APP_ROOT || process.cwd(),
   local = process.env.SHIYIN_DATA_DIR || path.join(root, ".local"),
@@ -71,6 +72,7 @@ for (const d of [local, tempRoot, legacyOutput])
   mkdirSync(d, { recursive: true, mode: 0o700 });
 const temp = mkdtempSync(path.join(tempRoot, `run-${process.pid}-`));
 const storage = new OutputStorage(local, legacyOutput);
+const events = createEventBus();
 let organization = { ...libraryDefaults };
 try {
   organization = librarySettings(
@@ -193,6 +195,7 @@ function save(job: Job, changes?: Partial<Job>) {
   jobs.set(job.id, job);
   if (job.status === "completed" || job.status === "cancelled") clearPendingOutput.run(job.id);
   completionTracker?.observe(job);
+  events.emit("jobs");
 }
 const plans = new Map<string, Plan>();
 const claimedUploads = new Map<string, Plan>();
@@ -233,6 +236,7 @@ const videoUpsert = db.prepare("INSERT INTO video_jobs(id, value) VALUES (?, ?) 
 function saveVideoRecord(record: VideoRecord) {
   videoUpsert.run(record.task.id, JSON.stringify(record));
   if (["completed", "cancelled"].includes(record.task.status)) clearPendingOutput.run(record.task.id);
+  events.emit("videos");
 }
 for (const record of videoRecords) if (record.task.status === "completed") {
   try { saveVideoRecord(record); } catch (error) { reportLocalFailure("无法更新已读取的视频任务", error); }
@@ -251,13 +255,16 @@ const accounts = new AccountStore(
   desktopSessionKey,
 );
 async function checkAccount(platform: AccountPlatform) {
-  return accounts.check(platform, (cookie) =>
+  const result = await accounts.check(platform, (cookie) =>
     platform === "bilibili" ? inspectBilibili(cookie) : inspectDouyinLogin(profile, cookie),
   );
+  events.emit("accounts");
+  return result;
 }
 const bilibiliLogin = new BilibiliLogin(async (cookie, account) => {
   accounts.update({ bilibili: cookie }, "qr");
   await accounts.check("bilibili", async () => account);
+  events.emit("accounts");
 });
 const qishuiLogin = new QishuiLogin(
   async (cookie) => {
@@ -624,22 +631,27 @@ async function execute(job: Job, plan: Plan, choice: string) {
   }
 }
 function drain() {
+  let changed = false;
   while (!closing && !queuePaused && deletingJobs.size === 0 && active < audioQueueLimit && queue.length) {
     const item = queue.shift()!;
     if (item.job.status === "cancelled") {
       void releaseUpload(item.plan);
+      changed = true;
       continue;
     }
     active++;
+    changed = true;
     const task = execute(item.job, item.plan, item.choice).catch(error => {
       failBackgroundAudio(item.job, error);
     }).finally(() => {
       active--;
       running.delete(task);
+      events.emit("queue");
       drain();
     });
     running.add(task);
   }
+  if (changed) events.emit("queue");
 }
 function readableError(error: unknown) {
   if ((error as any)?.code === "ENOSPC")
@@ -701,6 +713,7 @@ app.use(createStorageRouter({
   getNotificationsEnabled: () => notificationsEnabled,
   setNotificationsEnabled: enabled => { notificationsEnabled = enabled; },
   getCompletionTracker: () => completionTracker,
+  events,
 }));
 app.use(createAccountsRouter({
   accounts,
@@ -858,6 +871,7 @@ app.use(createJobsRouter({
   retryRemote,
   readableError,
   openFolder,
+  events,
 }));
 function savedFileExists(job: Job) {
   const file = jobFile(job, legacyOutput);
@@ -1001,6 +1015,7 @@ function removeAudioRecord(id: string) {
   clearPendingOutput.run(id);
   jobs.delete(id);
   completionTracker?.remove(id);
+  events.emit("jobs");
 }
 
 function removeVideoRecord(id: string) {
@@ -1008,6 +1023,7 @@ function removeVideoRecord(id: string) {
     db.prepare("DELETE FROM video_jobs WHERE id = ?").run(id);
     clearPendingOutput.run(id);
   });
+  events.emit("videos");
 }
 
 function fileDefinitelyMissing(file?: string) {
@@ -1209,6 +1225,7 @@ const server = app.listen(port, "127.0.0.1", (error?: Error) => {
 async function shutdown() {
   if (closing) return;
   closing = true;
+  events.close();
   completionTracker?.close();
   const separationStopped = cancelSeparationInstallation();
   const videoStopped = videoQueue.stop();
