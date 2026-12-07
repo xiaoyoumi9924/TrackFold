@@ -14,11 +14,16 @@
 
 安装包内置 FFmpeg 和 FFprobe。抖音链接解析及登录窗口可使用 **Microsoft Edge 或 Google Chrome**。安装任意一个即可，Windows 优先使用 Edge。
 
+> [!NOTE]
+> 当前发布的桌面安装包尚未配置商业代码签名，首次打开若遇到系统安全拦截，可按以下方式放行：
+> - **macOS**：如提示「无法验证开发者」或「已损坏」，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -cr /Applications/拾音.app` 后重试。
+> - **Windows**：如遇 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」继续安装。
+
 ## 浏览器扩展
 
 拾音浏览器扩展可以在抖音和 B 站视频页面直接将音频或视频交给桌面版保存。
 
-1. [下载拾音浏览器扩展](https://github.com/xiaoyoumi9924/shiyin/releases/download/v0.7.0/Shiyin-Browser-Extension.zip)，解压 ZIP，保留其中的 `browser-extension` 文件夹。
+1. [下载拾音浏览器扩展](https://github.com/xiaoyoumi9924/shiyin/releases/latest/download/Shiyin-Browser-Extension.zip)，解压 ZIP，保留其中的 `browser-extension` 文件夹。
 2. 安装并打开拾音桌面版。在 Microsoft Edge 地址栏输入 `edge://extensions`，开启「开发人员模式」，点击「加载解压缩的扩展」，选择 `browser-extension` 文件夹。
 3. 在 Edge 中打开抖音或 B 站普通视频，点击播放器右上角的保存图标，选择「保存音频」或「保存视频」。浏览器首次询问是否允许打开拾音时，选择允许。
 4. 在拾音桌面版确认保存，再到「任务」查看进度。音频保存为 MP3，视频保存为 MP4，文件位于设置中选择的目录。
