@@ -70,4 +70,11 @@ async function restore() {
     <p v-if="error" class="storage-warning" role="alert">{{ error }}</p>
     <p v-if="message" class="settings-save-feedback" role="status">{{ message }}</p>
   </section>
+  <section class="settings-card" aria-labelledby="settings-diagnostics-title">
+    <h3 id="settings-diagnostics-title">故障诊断</h3>
+    <p class="settings-component-note">导出版本、运行环境与脱敏错误摘要，用于反馈问题。不包含账号 Cookie、登录凭据或个人目录路径。</p>
+    <div class="settings-actions settings-component-actions">
+      <a class="secondary" href="/api/diagnostics">导出脱敏诊断报告</a>
+    </div>
+  </section>
 </template>

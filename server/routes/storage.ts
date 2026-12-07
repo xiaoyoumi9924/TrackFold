@@ -19,6 +19,7 @@ export interface StorageRouterDeps {
   getNotificationsEnabled: () => boolean;
   setNotificationsEnabled: (enabled: boolean) => void;
   getCompletionTracker: () => CompletionTracker | undefined;
+  buildDiagnostics: () => Promise<Record<string, unknown>>;
   events: EventBus;
 }
 
@@ -66,6 +67,18 @@ export function createStorageRouter(deps: StorageRouterDeps) {
   router.get("/api/update-check", async (_, res, next) => {
     try {
       res.json(await checkForUpdate(deps.version));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/api/diagnostics", async (_, res, next) => {
+    try {
+      const report = await deps.buildDiagnostics();
+      const date = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="shiyin-diagnostics-${date}.json"`);
+      res.send(JSON.stringify(report, null, 2));
     } catch (error) {
       next(error);
     }

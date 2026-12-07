@@ -10,7 +10,10 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AccountPlatform, Batch, Job, Resource, AudioQueueState, RecoveryItem, VideoMetadata, VideoTask } from "../shared/types.ts";
 import { Batches } from "./batches.ts";
-import { separationInstallationBusy, cancelSeparationInstallation } from "./separation.ts";
+import { checkSeparationRuntime, separationInstallationBusy, cancelSeparationInstallation } from "./separation.ts";
+import { buildDiagnosticReport } from "./diagnostics.ts";
+import { douyinBrowsers } from "./douyin-browser.ts";
+import { nativePicker } from "./native-picker.ts";
 import { loudnessFilter } from "./loudness.ts";
 import { isNetworkFailure } from "../shared/retry-policy.ts";
 import { CompletionTracker } from "./completion-notifications.ts";
@@ -713,6 +716,32 @@ app.use(createStorageRouter({
   getNotificationsEnabled: () => notificationsEnabled,
   setNotificationsEnabled: enabled => { notificationsEnabled = enabled; },
   getCompletionTracker: () => completionTracker,
+  buildDiagnostics: async () => {
+    const [ffmpeg, ffprobe] = await Promise.all(
+      ["ffmpeg", "ffprobe"].map(async (cmd) => {
+        try {
+          await run(cmd, ["-version"]);
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    );
+    const separation = await checkSeparationRuntime();
+    return buildDiagnosticReport({
+      version: appVersion,
+      desktop: !!parentPort,
+      localDir: local,
+      ffmpeg,
+      ffprobe,
+      browserCount: douyinBrowsers().length,
+      nativePicker,
+      separation,
+      queue: audioQueueState(),
+      jobs: [...jobs.values()],
+      videos: [...videoQueue.tasks.values()],
+    });
+  },
   events,
 }));
 app.use(createAccountsRouter({
