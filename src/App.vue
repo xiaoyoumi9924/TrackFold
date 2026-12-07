@@ -1161,6 +1161,7 @@ onUnmounted(() => {
           v-if="page === 'settings'"
           v-model:section="settingsSection"
           :desktop="!!desktop"
+          :version="health?.version"
           :default-format="defaultFormat"
           :request="api"
           @format="changeDefaultFormat"

@@ -6,6 +6,7 @@ import { existingDirectory } from "../storage.ts";
 import { chooseNative, nativePicker } from "../native-picker.ts";
 import { douyinBrowsers } from "../douyin-browser.ts";
 import { checkSeparationRuntime, startSeparationInstallation } from "../separation.ts";
+import { checkForUpdate } from "../update-check.ts";
 import { run } from "../media.ts";
 import { parentPort } from "../desktop-bridge.ts";
 import type { CompletionTracker } from "../completion-notifications.ts";
@@ -56,6 +57,14 @@ export function createStorageRouter(deps: StorageRouterDeps) {
       browserReady: douyinBrowsers().length > 0,
       nativePicker,
     });
+  });
+
+  router.get("/api/update-check", async (_, res, next) => {
+    try {
+      res.json(await checkForUpdate(deps.version));
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get("/api/notifications", (_, res) => res.json(notificationSettings()));

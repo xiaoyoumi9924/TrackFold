@@ -15,6 +15,7 @@ import "./settings-workspace.css";
 const section = defineModel<SettingsSection>("section", { required: true });
 const props = defineProps<{
   desktop: boolean;
+  version?: string;
   defaultFormat: OutputFormat;
   request: (url: string, options?: RequestInit) => Promise<unknown>;
 }>();
@@ -37,6 +38,30 @@ const organization = ref<LibrarySettings | null>(null);
 const busy = ref(false);
 const error = ref("");
 const message = ref("");
+type UpdateCheckState = {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt?: string;
+  checkedAt: string;
+};
+const checkingUpdate = ref(false);
+const updateError = ref("");
+const updateResult = ref<UpdateCheckState | null>(null);
+
+async function checkUpdate() {
+  if (checkingUpdate.value) return;
+  checkingUpdate.value = true;
+  updateError.value = "";
+  try {
+    updateResult.value = (await props.request("/api/update-check")) as UpdateCheckState;
+  } catch (cause) {
+    updateError.value = (cause as Error).message;
+  } finally {
+    checkingUpdate.value = false;
+  }
+}
 
 async function readOrganization() {
   if (busy.value) return;
@@ -99,6 +124,31 @@ onMounted(readOrganization);
               </span>
               <input type="checkbox" aria-labelledby="artwork-toggle-label" aria-describedby="artwork-help" :checked="organization?.embedCover" :disabled="busy || !organization" @change="saveOrganization({ embedCover: ($event.target as HTMLInputElement).checked })" />
             </label>
+          </section>
+          <section class="settings-card" aria-labelledby="settings-update-title">
+            <h3 id="settings-update-title">版本与更新</h3>
+            <p class="settings-component-note">当前版本 {{ version ? `v${version}` : "未知" }}</p>
+            <div class="settings-actions settings-component-actions">
+              <button type="button" class="secondary" :disabled="checkingUpdate" @click="checkUpdate">
+                {{ checkingUpdate ? "正在检查…" : "检查更新" }}
+              </button>
+              <a
+                v-if="updateResult?.hasUpdate"
+                class="secondary"
+                :href="updateResult.releaseUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                前往下载 v{{ updateResult.latestVersion }}
+              </a>
+            </div>
+            <p v-if="updateResult && !updateResult.hasUpdate" class="settings-save-feedback" role="status">
+              <Check :size="16" aria-hidden="true" />当前已是最新版本（v{{ updateResult.currentVersion }}）。
+            </p>
+            <p v-else-if="updateResult?.hasUpdate" class="settings-save-feedback" role="status">
+              发现新版本 v{{ updateResult.latestVersion }}，可前往 GitHub Releases 下载安装包。
+            </p>
+            <p v-if="updateError" class="storage-warning" role="alert">{{ updateError }}</p>
           </section>
         </template>
         <template v-else-if="section === 'files'">
