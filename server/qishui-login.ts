@@ -22,6 +22,7 @@ import {
   verificationScript,
   verificationFields,
 } from "./qishui-verification.ts";
+import { loadSessionKey } from "./session-key.ts";
 
 export type QrPhase =
   | "new"
@@ -177,12 +178,7 @@ export class QishuiLogin {
     );
   }
   private sessionKey() {
-    const file = path.join(this.directory!, "session.key");
-    if (!existsSync(file))
-      writeFileSync(file, randomBytes(32), { mode: 0o600, flag: "wx" });
-    const key = readFileSync(file);
-    if (key.length !== 32) throw new Error("本机登录密钥不可用。");
-    return key;
+    return loadSessionKey(this.directory!, this.sessionKeyHex);
   }
   private async checkpoint(s: Session) {
     if (!this.directory || this.session !== s) return;
@@ -268,6 +264,7 @@ export class QishuiLogin {
     private onConfirmed: (cookie: string) => Promise<void>,
     private makeContext?: () => Promise<APIRequestContext>,
     private directory?: string,
+    private sessionKeyHex?: string,
   ) {}
   private async rememberDevice(s: Session) {
     if (!this.directory || !this.device) return;

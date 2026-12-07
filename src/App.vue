@@ -24,6 +24,9 @@ import { localBatch } from "./local-batch";
 import { fileFormat } from "../shared/library-filters";
 import { originalAudioNote } from "../shared/preferences";
 import { canBatchRetry } from "../shared/retry-policy";
+import { usePlayer } from "./composables/usePlayer";
+import { useAccounts } from "./composables/useAccounts";
+import { useVideos } from "./composables/useVideos";
 import {
   AudioLines,
   ArrowDownToLine,
@@ -56,13 +59,10 @@ import {
   SkipBack, SkipForward, Pause, Volume2, VolumeX, Repeat, Repeat1,
 } from "@lucide/vue";
 import type {
-  AccountPlatform,
-  AccountState,
   Resource,
   Job,
   AudioMetadata,
   AudioQueueState,
-  VideoTask, VideoTaskAction,
 } from "../shared/types";
 const playlistNames = ref<string[]>([]);
 const libraryUpdating=ref(false);
@@ -158,6 +158,7 @@ async function clipSaved() {
   editingJob.value = null;
   toast("已加入任务，完成后可在文件中查看。");
   await refresh();
+  wakePolling();
 }
 const page = ref("workspace"),
   mode = ref("link"),
@@ -171,11 +172,8 @@ const page = ref("workspace"),
   error = ref(""),
   notice = ref(""),
   health = ref<any>(null),
-  settings = ref<any>({}),
-  settingsBusy = ref(false),
   fileInput = ref<HTMLInputElement | null>(null),
-  shareLinkField = ref<HTMLTextAreaElement | null>(null),
-  playing = ref("");
+  shareLinkField = ref<HTMLTextAreaElement | null>(null);
 const scrollByPage = new Map<string, number>();
 watch(page, async (current, previous) => {
   scrollByPage.set(previous, window.scrollY);
@@ -197,90 +195,44 @@ function changeDefaultFormat(value: OutputFormat) {
   format.value = defaultFormat.value;
   if (!localBatch.items.length && !localBatch.busy) localBatch.format = defaultFormat.value;
 }
-const playerAudio = ref<HTMLAudioElement | null>(null);
-const playerPaused = ref(true);
-const playbackList = ref(false);
-const queuePopover = ref<HTMLElement>();
-const playbackIds = ref<string[]>([]);
-type RepeatMode = "off" | "all" | "one";
-const storedRepeat = localStorage.getItem("shiyin-repeat");
-const repeatMode = ref<RepeatMode>(storedRepeat === "all" || storedRepeat === "one" ? storedRepeat : "off");
-const repeatLabel = computed(() => ({ off: "顺序播放", all: "列表循环", one: "单曲循环" })[repeatMode.value]);
-const repeatNotice = ref("");
-let repeatNoticeTimer: ReturnType<typeof setTimeout> | undefined;
-function cycleRepeat() {
-  repeatMode.value = ({ off: "all", all: "one", one: "off" } as const)[repeatMode.value];
-  localStorage.setItem("shiyin-repeat", repeatMode.value);
-  repeatNotice.value = repeatLabel.value;
-  clearTimeout(repeatNoticeTimer);
-  repeatNoticeTimer = setTimeout(() => { repeatNotice.value = ""; }, 2000);
-}
-const playerPosition = ref(0);
-const playerDuration = ref(0);
-const storedVolume = localStorage.getItem("shiyin-player-volume");
-const parsedVolume = storedVolume === null ? 1 : Number(storedVolume);
-const playerVolume = ref(Number.isFinite(parsedVolume) ? Math.min(1, Math.max(0, parsedVolume)) : 1);
-const playerMuted = ref(false);
-const playerJob = computed(() => jobs.value.find(job => job.id === playing.value));
-const availableAudio = computed(() => jobs.value.filter(job => job.status === "completed" && job.fileExists !== false));
-const playableJobs = computed(() => {
-  const byId = new Map(availableAudio.value.map(job => [job.id, job]));
-  return playbackIds.value.flatMap(id => {
-    const job = byId.get(id);
-    return job ? [job] : [];
-  });
+const {
+  playing,
+  playerAudio,
+  playerPaused,
+  playbackList,
+  queuePopover,
+  playbackIds,
+  repeatMode,
+  repeatLabel,
+  repeatNotice,
+  cycleRepeat,
+  playerPosition,
+  playerDuration,
+  playerVolume,
+  playerMuted,
+  playerJob,
+  playableJobs,
+  enqueueAudio,
+  removeFromQueue,
+  playLibrary,
+  playSingle,
+  finishPlayerTrack,
+  playerMove,
+  togglePlayer,
+  seekPlayer,
+  changePlayerVolume,
+  toggleMute,
+  closePlaybackList,
+  syncPlaybackList,
+  playerMetadata,
+  pauseForPreview,
+  stopPlaybackForShutdown,
+} = usePlayer({
+  jobs,
+  toast,
+  confirmPlaybackStopped,
+  onShutdownVideoClear: () => { playingVideo.value = null; },
 });
-function enqueueAudio(job: Job, feedback = true) {
-  if (job.status !== "completed" || job.fileExists === false) return;
-  if (playbackIds.value.includes(job.id)) {
-    if (feedback) toast("歌曲已在播放队列中。");
-    return;
-  }
-  playbackIds.value.push(job.id);
-  if (feedback) toast("已加入播放队列。");
-}
-function removeFromQueue(job: Job) {
-  const index = playableJobs.value.findIndex(item => item.id === job.id);
-  const next = playableJobs.value[index + 1] ?? playableJobs.value[index - 1];
-  playbackIds.value = playbackIds.value.filter(id => id !== job.id);
-  if (playing.value !== job.id) return;
-  const wasPlaying = !!playerAudio.value && !playerAudio.value.paused;
-  playerAudio.value?.pause();
-  playing.value = wasPlaying ? (next?.id ?? "") : "";
-}
-function playLibrary(jobs: Job[], start?: string) {
-  if (!jobs.length) return;
-  playbackIds.value = [...new Set(jobs.map(job => job.id))];
-  const first = start || jobs[0].id;
-  if (playing.value === first && playerAudio.value) {
-    if (start) togglePlayer();
-    else {
-      playerAudio.value.currentTime = 0;
-      void playerAudio.value.play().catch(() => toast("无法播放该音频，请检查文件是否存在。"));
-    }
-  } else playing.value = first;
-}
-function playSingle(job: Job) {
-  enqueueAudio(job, false);
-  if (playing.value === job.id) togglePlayer();
-  else playing.value = job.id;
-}
-function finishPlayerTrack() {
-  const list = playableJobs.value;
-  const index = list.findIndex(job => job.id === playing.value);
-  const next = repeatMode.value === "one" && index >= 0 ? list[index]
-    : list[index + 1] ?? (repeatMode.value === "all" ? list[0] : undefined);
-  if (next && playing.value !== next.id) {
-    playing.value = next.id;
-    return;
-  }
-  playerPaused.value = true;
-  if (playerAudio.value) {
-    playerAudio.value.currentTime = 0;
-    if (next) void playerAudio.value.play().catch(() => toast("无法播放该音频，请检查文件是否存在。"));
-  }
-  playerPosition.value = 0;
-}
 async function refreshPlaylists() {
   const revision = jobsRevision;
   try {
@@ -288,66 +240,55 @@ async function refreshPlaylists() {
     if (revision === jobsRevision && Array.isArray(result.playlists)) playlistNames.value = result.playlists;
   } catch (error) { toast((error as Error).message); }
 }
-watch(page, current => { if (current === "files") void refreshPlaylists(); });
-watch(playing, () => { playerPosition.value = 0; playerDuration.value = 0; playerPaused.value = true; });
-watch(playerJob, job => {
-  if (playing.value && (!job || job.fileExists === false)) {
-    playbackIds.value = playbackIds.value.filter(id => id !== playing.value);
-    playing.value = "";
-  }
+watch(page, current => {
+  if (current === "files") void refreshPlaylists();
+  if (current === "settings") void loadSettings().catch(() => {});
+  wakePolling();
 });
-function playerMove(direction: number) {
-  const list = playableJobs.value;
-  if (!list.length) return;
-  const index = list.findIndex(job => job.id === playing.value);
-  const next = index === -1 ? (direction < 0 ? list.length - 1 : 0) : (index + direction + list.length) % list.length;
-  playing.value = list[next].id;
-}
-function togglePlayer() {
-  const audio = playerAudio.value;
-  if (!audio) { if (playableJobs.value.length) playing.value = playableJobs.value[0].id; return; }
-  if (audio.paused) {
-    if (audio.error) audio.load();
-    void audio.play().catch(() => toast("无法播放该音频，请检查文件是否存在。"));
-  } else audio.pause();
-}
-function seekPlayer(event: Event) { if (playerAudio.value) playerAudio.value.currentTime = Number((event.target as HTMLInputElement).value); }
-function applyPlayerSound() {
-  if (!playerAudio.value) return;
-  playerAudio.value.volume = playerVolume.value;
-  playerAudio.value.muted = playerMuted.value;
-}
-function changePlayerVolume(event: Event) {
-  playerVolume.value = Number((event.target as HTMLInputElement).value);
-  localStorage.setItem("shiyin-player-volume", String(playerVolume.value));
-  playerMuted.value = false;
-  applyPlayerSound();
-}
-function toggleMute() {
-  if (playerVolume.value === 0) {
-    playerVolume.value = 0.5;
-    localStorage.setItem("shiyin-player-volume", "0.5");
-    playerMuted.value = false;
-  } else playerMuted.value = !playerMuted.value;
-  applyPlayerSound();
-}
-function closePlaybackList() {
-  if (queuePopover.value?.matches(":popover-open")) queuePopover.value.hidePopover();
-}
-function syncPlaybackList(event: Event) {
-  playbackList.value = (event.currentTarget as HTMLElement).matches(":popover-open");
-}
-function playerMetadata(event: Event) {
-  playerDuration.value = (event.target as HTMLAudioElement).duration;
-  applyPlayerSound();
-}
-function pauseForPreview() {
-  playerAudio.value?.pause();
-}
 const desktop = "shiyinDesktop" in window;
-let timer: ReturnType<typeof setInterval> | undefined;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let pollingActive = false;
+let pollDisposed = false;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let resourceRequest = 0;
+function toast(message: string, duration = 4500) {
+  notice.value = message;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (notice.value = ""), duration);
+}
+async function api(url: string, options?: RequestInit) {
+  const r = await fetch(url, options);
+  const data = await r.json();
+  if (!r.ok) {
+    if (r.status === 404 && (url === "/api/video" || url === "/api/videos") && data.error === "接口不存在。")
+      throw new Error("后台版本过旧，请关闭旧的拾音网页服务，然后重新运行“启动拾音.command”。");
+    throw new Error(data.error || "操作未完成，请重试。");
+  }
+  return data;
+}
+const post = (url: string, body: any = {}) =>
+  api(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+const {
+  videos,
+  videoLoadError,
+  videoBusy,
+  playingVideo,
+  videoQueueState,
+  videoQueueBusy,
+  refreshVideos,
+  setVideoQueuePaused,
+  updateVideoTask,
+  videoAction,
+} = useVideos({
+  api,
+  post,
+  toast,
+  pauseForPreview,
+});
 const queueState = ref<AudioQueueState | null>(null);
 const queueBusy = ref(false);
 let queueRevision = 0;
@@ -356,9 +297,10 @@ async function setQueuePaused(paused: boolean) {
   queueBusy.value = true;
   queueRevision++;
   try {
-    queueState.value = await post("/api/queue", {paused});
+    queueState.value = await post("/api/queue", { paused });
     queueRevision++;
     await refresh();
+    wakePolling();
   } catch (e) { toast((e as Error).message); }
   finally { queueBusy.value = false; }
 }
@@ -379,144 +321,40 @@ function openDiscovery(playlist = "") {
   mode.value = "discovery";
   error.value = "";
 }
-const qishuiQr = ref<{
-  id: string;
-  image: string;
-  expiresAt: number;
-  phase: string;
-  message: string;
-  verificationRequired?: boolean;
-} | null>(null);
-const verificationBusy = ref(false);
-async function openQishuiVerification() {
-  if (!qishuiQr.value || verificationBusy.value) return;
-  verificationBusy.value = true;
-  try {
-    await post(`/api/login/qishui/qr/${qishuiQr.value.id}/verification/open`);
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    verificationBusy.value = false;
-  }
-}
-const qrBusy = ref(false);
-const settingsError = ref("");
-let qrPolling = false;
-async function createQishuiQr() {
-  if (qrBusy.value) return;
-  qrBusy.value = true;
-  settingsError.value = "";
-  invalidateResource();
-  try {
-    const data = await post("/api/login/qishui/qr");
-    qishuiQr.value = data.qr;
-    settings.value = data;
-    toast("请使用手机抖音 App 扫码，并在手机上确认。");
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    qrBusy.value = false;
-  }
-}
-async function pollQishuiQr() {
-  if (
-    !qishuiQr.value ||
-    qrPolling ||
-    ["confirmed", "expired"].includes(qishuiQr.value.phase)
-  )
-    return;
-  qrPolling = true;
-  const id = qishuiQr.value.id;
-  try {
-    const data = await api(`/api/login/qishui/qr/${id}`);
-    if (qishuiQr.value?.id !== id) return;
-    qishuiQr.value = data.qr;
-    settings.value = data;
-    if (
-      data.qr.phase !== "new" &&
-      notice.value === "请使用手机抖音 App 扫码，并在手机上确认。"
-    )
-      notice.value = "";
-    if (
-      data.qr.phase === "confirmed" &&
-      account("qishui").status === "connected"
-    ) {
-      if (
-        resource.value?.platform === "qishui" ||
-        /qishui|music\.douyin/.test(input.value)
-      )
-        invalidateResource();
-      toast("汽水账号已登录，请重新解析歌曲。");
-    }
-  } catch (e) {
-    if (qishuiQr.value?.id === id)
-      qishuiQr.value = {
-        ...qishuiQr.value,
-        phase: "error",
-        message: (e as Error).message,
-      };
-  } finally {
-    qrPolling = false;
-  }
-}
-async function cancelQishuiQr() {
-  const current = qishuiQr.value;
-  qishuiQr.value = null;
-  if (!current) return;
-  try {
-    settings.value = await api(`/api/login/qishui/qr/${current.id}`, {
-      method: "DELETE",
-    });
-  } catch (e) {
-    toast((e as Error).message);
-  }
-}
-const checkingAccount = ref<AccountPlatform | "">("");
-const retryingJobs = ref(new Set<string>());
-const account = (platform: AccountPlatform): AccountState =>
-  settings.value.accounts?.[platform] || {
-    platform,
-    status: "not_connected",
-    source: "none",
-    hasCredentials: false,
-    message: "尚未连接。公开资源可以先直接解析。",
-  };
-const accountLabel = (platform: AccountPlatform) =>
-  ({
-    not_connected: "未连接",
-    unverified: "等待检查",
-    checking: "正在检查",
-    connected: "已登录",
-    expired: "登录已失效",
-    error: "检查暂未成功",
-    logging_in:
-      platform === "qishui"
-        ? qishuiQr.value?.verificationRequired
-          ? "等待电脑验证"
-          : ["scanned", "cooldown"].includes(qishuiQr.value?.phase || "")
-            ? "连接确认中"
-            : "等待扫码"
-        : "等待窗口登录",
-  })[account(platform).status];
-const accountSetupPromptKey = "shiyin-account-setup-prompt";
-const accountLoginNudge = ref(false);
-const anyAccountConnected = computed(() =>
-  (["qishui", "douyin", "bilibili"] as const).some(platform => account(platform).status === "connected"),
-);
-watch(anyAccountConnected, connected => {
-  if (!connected) return;
-  accountLoginNudge.value = false;
-  localStorage.setItem(accountSetupPromptKey, "complete");
+const {
+  settings,
+  settingsBusy,
+  settingsError,
+  qishuiQr,
+  qrBusy,
+  verificationBusy,
+  checkingAccount,
+  accountSetupPromptKey,
+  accountLoginNudge,
+  anyAccountConnected,
+  account,
+  accountLabel,
+  openAccountSettings,
+  dismissAccountLoginNudge,
+  loadSettings,
+  createQishuiQr,
+  pollQishuiQr,
+  cancelQishuiQr,
+  openQishuiVerification,
+  clearAccount,
+  checkAccount,
+  connectDouyin,
+} = useAccounts({
+  api,
+  post,
+  toast,
+  resource,
+  input,
+  invalidateResource,
+  openSettings,
+  onFastPollNeeded: wakePolling,
 });
-function openAccountSettings() {
-  accountLoginNudge.value = false;
-  localStorage.setItem(accountSetupPromptKey, "complete");
-  openSettings("accounts");
-}
-function dismissAccountLoginNudge() {
-  accountLoginNudge.value = false;
-  localStorage.setItem(accountSetupPromptKey, "complete");
-}
+const retryingJobs = ref(new Set<string>());
 const recoveryJobId = ref("");
 const audioDestinationReady = ref(false);
 const songOptionsOpen = ref(false);
@@ -570,8 +408,9 @@ async function retryFailedJobs() {
     const data: {results: {id:string; status:"started"|"skipped"|"failed"; message:string}[]} = await post("/api/jobs/retry-failed", {ids:selected.map(job=>job.id)});
     const count = (status:string) => data.results.filter(item=>item.status===status).length;
     bulkRetryMessage.value = `已重新发起 ${count("started")} 项，未能重新发起 ${count("failed")} 项，状态变化或暂停而跳过 ${count("skipped")} 项。结果以任务状态为准。`;
-    bulkRetryErrors.value = data.results.filter(item=>item.status!=="started").map(item=>({id:item.id,title:selected.find(job=>job.id===item.id)?.title || "任务",message:item.message}));
+    bulkRetryErrors.value = data.results.filter(item => item.status !== "started").map(item => ({ id: item.id, title: selected.find(job => job.id === item.id)?.title || "任务", message: item.message }));
     await refresh();
+    wakePolling();
   } catch(error) { bulkRetryMessage.value = (error as Error).message; await refresh(); }
   finally { bulkRetryBusy.value = false; }
 }
@@ -598,90 +437,9 @@ const time = (n: number) =>
         .padStart(2, "0")}:${Math.floor(n % 60)
         .toString()
         .padStart(2, "0")}`;
-function toast(message: string, duration = 4500) {
-  notice.value = message;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => (notice.value = ""), duration);
-}
-async function api(url: string, options?: RequestInit) {
-  const r = await fetch(url, options);
-  const data = await r.json();
-  if (!r.ok) {
-    if (r.status === 404 && (url === "/api/video" || url === "/api/videos") && data.error === "接口不存在。")
-      throw new Error("后台版本过旧，请关闭旧的拾音网页服务，然后重新运行“启动拾音.command”。");
-    throw new Error(data.error || "操作未完成，请重试。");
-  }
-  return data;
-}
-const post = (url: string, body: any = {}) =>
-  api(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-const videos = ref<VideoTask[]>([]);
-const videoLoadError = ref("");
-const videoBusy = ref("");
-const playingVideo = ref<VideoTask | null>(null);
 const recoveryOpen = ref(false);
 const initialTaskType = ref<"all" | "audio" | "video">("all");
 const initialDiscoveryBatch = ref("");
-const videoQueueState = ref<AudioQueueState | null>(null);
-const videoQueueBusy = ref(false);
-let videoQueueRevision = 0;
-let videoRefreshing = false;
-let videoRevision = 0;
-
-async function refreshVideos() {
-  if (videoRefreshing) return;
-  videoRefreshing = true;
-  const revision = videoRevision;
-  const queueRevision = videoQueueRevision;
-  const queueRequest = api("/api/video/queue").then(data => {
-    if (queueRevision === videoQueueRevision && !videoQueueBusy.value) videoQueueState.value = data;
-  }).catch(() => {});
-  try {
-    const list = await api("/api/videos");
-    if (!Array.isArray(list)) throw new Error("暂时无法读取视频任务。");
-    if (revision === videoRevision) videos.value = list;
-    videoLoadError.value = "";
-  } catch (cause) { videoLoadError.value = (cause as Error).message; }
-  finally { await queueRequest; videoRefreshing = false; }
-}
-async function setVideoQueuePaused(paused: boolean) {
-  if (videoQueueBusy.value || !videoQueueState.value || videoQueueState.value.paused === paused) return;
-  videoQueueBusy.value = true;
-  videoQueueRevision++;
-  try { videoQueueState.value = await post("/api/video/queue", { paused }); }
-  catch (cause) { toast((cause as Error).message); }
-  finally { videoQueueBusy.value = false; }
-}
-function updateVideoTask(task: VideoTask) {
-  videoRevision++;
-  const index = videos.value.findIndex(item => item.id === task.id);
-  if (index < 0) videos.value = [task, ...videos.value];
-  else videos.value = videos.value.map(item => item.id === task.id ? task : item);
-}
-async function videoAction(action: VideoTaskAction, task: VideoTask) {
-  if (action === "play") {
-    pauseForPreview();
-    playingVideo.value = task;
-    return;
-  }
-  if (videoBusy.value) return;
-  videoBusy.value = task.id;
-  try {
-    const result = await post(`/api/video/${encodeURIComponent(task.id)}/${action}`);
-    if (action === "relocate" && !result) return;
-    if (action === "remove") {
-      videoRevision++;
-      videos.value = videos.value.filter(item => item.id !== task.id);
-      if (playingVideo.value?.id === task.id) playingVideo.value = null;
-      toast("已移除记录，视频文件仍在原处。");
-    } else if (action !== "open-folder") updateVideoTask(result as VideoTask);
-  } catch (cause) { toast((cause as Error).message); }
-  finally { videoBusy.value = ""; }
-}
 function showTasks(type: typeof initialTaskType.value = "all", recover = false) {
   initialTaskType.value = type;
   recoveryOpen.value = recover;
@@ -703,9 +461,6 @@ async function refresh() {
   const [jobResult, queueResult] = await Promise.allSettled([api("/api/jobs"), api("/api/queue")]);
   if (jobResult.status === "fulfilled" && jobRevision === jobsRevision && !libraryUpdating.value) jobs.value = jobResult.value;
   if (queueResult.status === "fulfilled" && revision === queueRevision && !queueBusy.value) queueState.value = queueResult.value;
-}
-async function loadSettings() {
-  settings.value = await api("/api/settings");
 }
 function showResource(result: Resource) {
   resource.value = result;
@@ -812,6 +567,7 @@ async function createJob() {
     if (reviewed) showDiscoveryBatch(reviewed.batchId);
     if (recoveryId) toast("已继续上次任务。");
     await refresh();
+    wakePolling();
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -826,6 +582,7 @@ async function separateJob(job: Job, kind?: "vocals" | "instrumental") {
     await post(`/api/jobs/${job.id}/separate`, kind ? { kind } : {});
     toast("正在本机分离人声和伴奏，可在任务列表查看。");
     await refresh();
+    wakePolling();
   } catch (e) { toast((e as Error).message); }
   finally { separating.value.delete(job.id); }
 }
@@ -858,6 +615,7 @@ async function retry(job: Job) {
     toast("正在重新获取资源…");
     await post(`/api/jobs/${job.id}/retry`);
     await refresh();
+    wakePolling();
   } catch (e) {
     toast((e as Error).message);
   } finally {
@@ -926,61 +684,67 @@ async function openJobFolder(job: Job) {
     toast((e as Error).message);
   }
 }
-async function clearAccount(platform: AccountPlatform) {
-  settingsBusy.value = true;
-  invalidateResource();
-  try {
-    settings.value = await api(`/api/accounts/${platform}`, {
-      method: "DELETE",
-    });
-    if (platform === "qishui") qishuiQr.value = null;
-    toast("已断开本工具中的账号连接。");
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    settingsBusy.value = false;
-  }
-}
-async function checkAccount(platform: AccountPlatform) {
-  if (checkingAccount.value) return;
-  checkingAccount.value = platform;
-  invalidateResource();
-  try {
-    settings.value = await post(`/api/accounts/${platform}/check`);
-    toast(accountLabel(platform));
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    checkingAccount.value = "";
-  }
-}
-async function connectDouyin() {
-  settingsError.value = "";
-  settingsBusy.value = true;
-  invalidateResource();
-  try {
-    settings.value = await post("/api/login/douyin");
-  } catch (e) {
-    settingsError.value = (e as Error).message;
-  } finally {
-    settingsBusy.value = false;
-  }
-}
 async function resolveAgain() {
   page.value = "workspace";
   mode.value = "link";
   await resolve();
 }
-async function stopPlaybackForShutdown() {
-  const active = Array.from(document.querySelectorAll<HTMLMediaElement>("audio, video")).filter(media => !media.paused);
-  await Promise.all(active.map(media => new Promise<void>(resolve => {
-    media.addEventListener("pause", () => resolve(), { once: true });
-    media.pause();
-  })));
-  playingVideo.value = null;
-  confirmPlaybackStopped();
+
+function accountPending() {
+  const qrActive = !!qishuiQr.value && !["confirmed", "expired"].includes(qishuiQr.value.phase);
+  const authBusy = (["qishui", "douyin", "bilibili"] as const).some(platform => {
+    const state = account(platform);
+    return state.loginWindowOpen || ["checking", "logging_in"].includes(state.status);
+  });
+  return qrActive || authBusy || !!checkingAccount.value;
 }
+function hasActiveWork() {
+  const videoActive = watchingVideos.value && videos.value.some(task => task.status === "queued" || task.status === "working");
+  return activeJobs.value.length > 0 || videoActive || accountPending();
+}
+function scheduleNextPoll() {
+  clearTimeout(pollTimer);
+  if (pollDisposed || document.hidden) return;
+  const interval = hasActiveWork() ? 1500 : 8000;
+  pollTimer = setTimeout(() => { void runPollTick(); }, interval);
+}
+async function runPollTick() {
+  if (pollDisposed || document.hidden || pollingActive) return;
+  pollingActive = true;
+  try {
+    const tasks: Promise<unknown>[] = [refresh()];
+    if (watchingVideos.value) tasks.push(refreshVideos());
+    if (qishuiQr.value && !["confirmed", "expired"].includes(qishuiQr.value.phase)) {
+      tasks.push(pollQishuiQr(() => {
+        if (notice.value === "请使用手机抖音 App 扫码，并在手机上确认。") notice.value = "";
+      }));
+    }
+    if (page.value === "settings" && accountPending()) {
+      tasks.push(loadSettings().catch(() => {}));
+    }
+    await Promise.allSettled(tasks);
+  } finally {
+    pollingActive = false;
+    scheduleNextPoll();
+  }
+}
+function wakePolling() {
+  clearTimeout(pollTimer);
+  if (pollDisposed || document.hidden) return;
+  pollTimer = setTimeout(() => { void runPollTick(); }, 1500);
+}
+function handleVisibilityOrFocus() {
+  if (document.hidden || pollDisposed) {
+    clearTimeout(pollTimer);
+    return;
+  }
+  clearTimeout(pollTimer);
+  void runPollTick();
+}
+
 onMounted(async () => {
+  document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+  window.addEventListener("focus", handleVisibilityOrFocus);
   removeDesktopActions = onDesktopAction(action => {
     if (action.type === "settings") openSettings(lastSettingsSection());
     if (action.type === "paste" && action.text) {
@@ -1007,20 +771,15 @@ onMounted(async () => {
   void api("/api/discovery/batches").then((history: { id: string; needsAttention?: boolean }[]) => {
     if (!initialDiscoveryBatch.value) initialDiscoveryBatch.value = history.find(batch => batch.needsAttention)?.id || "";
   }).catch(() => {});
-  timer = setInterval(() => {
-    void refresh();
-    if (watchingVideos.value) void refreshVideos();
-    void pollQishuiQr();
-    if (page.value === "settings") {
-      void loadSettings().catch(() => {});
-    }
-  }, 1500);
+  scheduleNextPoll();
 });
 onUnmounted(() => {
+  pollDisposed = true;
+  document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+  window.removeEventListener("focus", handleVisibilityOrFocus);
   removeDesktopActions?.();
-  clearInterval(timer);
+  clearTimeout(pollTimer);
   clearTimeout(noticeTimer);
-  clearTimeout(repeatNoticeTimer);
 });
 </script>
 

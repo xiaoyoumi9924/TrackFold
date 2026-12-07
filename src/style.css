@@ -12,13 +12,18 @@
   font-synthesis: none;
   font-size: 14px;
   line-height: 1.6;
-  --ink: #253a32;
-  --muted: #69766d;
-  --accent: #2f6350;
-  --line: #e3e8e0;
-  --surface: #fff;
+  --ink: #fff2e7;
+  --muted: #d5c4bc;
+  --accent: #ff9077;
+  --line: #55443f;
+  --surface: #2b2220;
+  --field-surface: #382c28;
+  --field-border: #79635b;
+  --soft-accent: #ffb49d;
+  --warm-error: #ffac91;
+  --dialog-scrim: #140e0ec9;
   --radius: 14px;
-  --rail: #edf1e9;
+  --rail: #211919;
   color-scheme: dark;
   scrollbar-color: #765d56 #1b1515;
   scrollbar-width: thin;
@@ -176,8 +181,8 @@ html:not([data-keyboard-focus]) :is(button, a, summary, input, textarea, select,
   outline: none;
 }
 ::selection {
-  background: #c9e0ce;
-  color: #183d2c;
+  background: #6b3f35;
+  color: #fff2e7;
 }
 textarea {
   caret-color: var(--accent);
@@ -1653,16 +1658,6 @@ audio {
 }
 .sidebar:has(.window-drag-area) { padding-top: 55px; }
 .workspace-theme {
-  --ink: #fff2e7;
-  --muted: #d5c4bc;
-  --accent: #ff9077;
-  --line: #55443f;
-  --surface: #2b2220;
-  --field-surface: #382c28;
-  --field-border: #79635b;
-  --soft-accent: #ffb49d;
-  --warm-error: #ffac91;
-  --dialog-scrim: #140e0ec9;
   --rail-width: clamp(184px, 15.6vw, 248px);
   --panel-padding: clamp(18px, 1.76vw, 28px);
   --control-height: clamp(37px, 3vw, 48px);

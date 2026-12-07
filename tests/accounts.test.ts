@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -150,4 +150,14 @@ test("checks are deduplicated and restart requires rechecking saved sessions", a
   ]);
   assert.equal(calls, 1);
   assert.equal(new AccountStore(dir).state("qishui").status, "unverified");
+});
+test("desktop-provided session key encrypts credentials without writing plaintext session.key", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "shiyin-accounts-key-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const keyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storeA = new AccountStore(dir, false, keyHex);
+  storeA.update({ qishui: "desktop-protected-session" });
+  assert.equal(existsSync(path.join(dir, "session.key")), false);
+  const storeB = new AccountStore(dir, false, keyHex);
+  assert.equal(storeB.cookie("qishui"), "sessionid=desktop-protected-session");
 });

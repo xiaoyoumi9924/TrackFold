@@ -1,4 +1,4 @@
-const { app, BrowserWindow, utilityProcess, ipcMain, dialog, shell, Menu, session, screen, Notification, globalShortcut, clipboard, powerMonitor } = require('electron');
+const { app, BrowserWindow, utilityProcess, ipcMain, dialog, shell, Menu, session, screen, Notification, globalShortcut, clipboard, powerMonitor, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, randomUUID } = require('node:crypto');
@@ -6,6 +6,7 @@ const { importLegacy } = require('./migrate.cjs');
 const { createHandoffQueue } = require('./handoff.cjs');
 const { desktopPreferences } = require('./preferences.cjs');
 const { createShutdownTimer } = require('./shutdown-timer.cjs');
+const { resolveDesktopSessionKey } = require('./session-key.cjs');
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 
@@ -72,7 +73,13 @@ function startService(preferredPort = 0) {
       SHIYIN_FFMPEG_PATH: path.join(bin, `ffmpeg${extension}`),
       SHIYIN_FFPROBE_PATH: path.join(bin, `ffprobe${extension}`),
     };
-    delete env.SODA_APP_DIR; delete env.SODA_FORCE_NATIVE;
+    delete env.SODA_APP_DIR; delete env.SODA_FORCE_NATIVE; delete env.SHIYIN_SESSION_KEY;
+    try {
+      const desktopSessionKey = resolveDesktopSessionKey(data, safeStorage);
+      if (desktopSessionKey) env.SHIYIN_SESSION_KEY = desktopSessionKey;
+    } catch (error) {
+      log(`未能读取桌面安全密钥，已降级为本地密钥文件：${error.message}`);
+    }
     const service = utilityProcess.fork(path.join(app.getAppPath(), 'desktop-build/server.mjs'), ['--production'], {
       env, cwd: app.getPath('home'), serviceName: '拾音音频处理', stdio: 'pipe',
     });

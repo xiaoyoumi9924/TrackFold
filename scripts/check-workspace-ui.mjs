@@ -254,9 +254,9 @@ try {
     const tasks = page.getByRole("region", {name: "提取任务", exact: true});
     const taskTypes = page.getByRole("group", {name: "按文件类型筛选任务", exact: true});
     assert.equal(await taskTypes.getByRole("button", {name: "视频", exact: true}).getAttribute("aria-pressed"), "true");
-    assert.equal(await tasks.getByRole("heading", {name: "测试歌曲"}).count(), 0);
+    assert.equal(await tasks.getByRole("button", {name: "播放音频 测试歌曲"}).count(), 0);
     await taskTypes.getByRole("button", {name: "全部任务", exact: true}).click();
-    await tasks.getByRole("heading", {name: "测试歌曲"}).waitFor();
+    await tasks.getByRole("button", {name: "播放音频 测试歌曲"}).waitFor();
     await tasks.getByRole("heading", {name: "傍晚海浪"}).waitFor();
     assert.equal(await page.getByText(/本次运行最近一批/).count(), 0);
     await capture("tasks");
@@ -359,34 +359,22 @@ try {
     await nav("歌单").click();
     await page.getByRole("button", { name: "完成选择", exact: true }).click();
     await page.getByRole("button", { name: /^全部歌曲/ }).click();
-    const songsPager = page.getByRole("navigation", { name: "歌曲列表分页", exact: true });
-    await songsPager.getByText("第 1 / 3 页", { exact: true }).waitFor();
-    assert.equal(await songList.getByRole("article").count(), 10);
-    await songsPager.getByRole("button", { name: "下一页", exact: true }).click();
     await songList.getByRole("heading", { name: "分页样本 12", exact: true }).waitFor();
-    assert.equal(await songList.getByRole("article").first().locator(".library-index span").innerText(), "11");
-    await capture("library-page-two");
+    assert.equal(await songList.getByRole("article").count(), 24);
+    assert.equal(await songList.getByRole("article").nth(10).locator(".library-index span").innerText(), "11");
+    await capture("library-list");
     await searchSongs.fill("分页样本 22");
     await songList.getByRole("heading", { name: "分页样本 22", exact: true }).waitFor();
-    assert.equal(await songsPager.count(), 0);
     await nav("任务").click();
     await taskTypes.getByRole("button", { name: "音频", exact: true }).click();
-    const taskPager = page.getByRole("navigation", { name: "任务列表分页", exact: true });
-    await taskPager.getByRole("button", { name: "下一页", exact: true }).click();
-    await taskPager.getByRole("button", { name: "下一页", exact: true }).click();
-    await taskPager.getByText("第 3 / 3 页", { exact: true }).waitFor();
-    assert.equal(await taskPager.getByRole("button", { name: "下一页", exact: true }).isDisabled(), true);
-    assert.equal(await tasks.getByRole("article").count(), 4);
-    await capture("tasks-last-page");
-    await taskPager.getByRole("button", { name: "上一页", exact: true }).click();
-    await taskPager.getByText("第 2 / 3 页", { exact: true }).waitFor();
+    assert.equal(await tasks.getByRole("article").count(), 24);
+    await capture("tasks-list");
     await page.getByRole("textbox", { name: "搜索任务" }).fill("分页样本 22");
-    await tasks.getByRole("heading", { name: "分页样本 22", exact: true }).waitFor();
-    assert.equal(await taskPager.count(), 0);
+    await tasks.getByRole("button", { name: "播放音频 分页样本 22" }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("PASS audio source switching, video layout and task navigation, library and task pagination, and existing workspace flows at three widths.");
+  console.log("PASS audio source switching, video layout and task navigation, library and task lists, and existing workspace flows at three widths.");
 } finally {
   await browser.close();
 }

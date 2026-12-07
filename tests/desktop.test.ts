@@ -7,6 +7,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 const { importLegacy } = createRequire(import.meta.url)('../desktop/migrate.cjs');
+const { resolveDesktopSessionKey } = createRequire(import.meta.url)('../desktop/session-key.cjs');
 function fixture(t: any) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'shiyin-desktop-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -46,4 +47,40 @@ test('desktop import binds legacy filenames to original directory and rejects fo
   await assert.rejects(importLegacy(f.old, invalid), /格式不受支持/);
   assert.equal(existsSync(path.join(invalid, 'tasks.sqlite')), false);
   await assert.rejects(importLegacy(f.root, invalid), /没有找到/);
+});
+test('desktop session key protects new and legacy keys with safeStorage and falls back cleanly', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shiyin-safe-key-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  assert.equal(resolveDesktopSessionKey(dir, undefined), undefined);
+  assert.equal(resolveDesktopSessionKey(dir, { isEncryptionAvailable: () => false }), undefined);
+
+  const mockStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(`enc:${text}`, 'utf8'),
+    decryptString: (buf: Buffer) => {
+      const s = buf.toString('utf8');
+      if (!s.startsWith('enc:')) throw new Error('corrupt');
+      return s.slice(4);
+    },
+  };
+
+  // Fresh generation
+  const freshDir = path.join(dir, 'fresh');
+  const first = resolveDesktopSessionKey(freshDir, mockStorage);
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(existsSync(path.join(freshDir, 'session.key.safe')), true);
+  assert.equal(existsSync(path.join(freshDir, 'session.key')), false);
+  assert.equal(resolveDesktopSessionKey(freshDir, mockStorage), first);
+
+  // Seamless migration from plaintext session.key
+  const legacyDir = path.join(dir, 'legacy');
+  mkdirSync(legacyDir, { recursive: true });
+  const rawKey = Buffer.alloc(32, 0xab);
+  writeFileSync(path.join(legacyDir, 'session.key'), rawKey);
+  const migrated = resolveDesktopSessionKey(legacyDir, mockStorage);
+  assert.equal(migrated, rawKey.toString('hex'));
+  assert.equal(existsSync(path.join(legacyDir, 'session.key.safe')), true);
+  assert.equal(existsSync(path.join(legacyDir, 'session.key')), false);
+  assert.equal(resolveDesktopSessionKey(legacyDir, mockStorage), migrated);
 });

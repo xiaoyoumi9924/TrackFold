@@ -3,6 +3,7 @@ import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import path from "node:path";
 import type { AccountPlatform, AccountState } from "../shared/types.ts";
 import { platformFetch } from "./providers.ts";
+import { loadSessionKey } from "./session-key.ts";
 
 const platforms = ["qishui", "douyin", "bilibili"] as const;
 type Credentials = Partial<Record<AccountPlatform, string>>;
@@ -119,12 +120,10 @@ export class AccountStore {
   constructor(
     private directory: string,
     browserProfileExists = false,
+    sessionKeyHex?: string,
   ) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const file = path.join(directory, "session.key");
-    if (!existsSync(file))
-      writeFileSync(file, randomBytes(32), { mode: 0o600 });
-    this.key = readFileSync(file);
+    this.key = loadSessionKey(directory, sessionKeyHex);
     try {
       const b = readFileSync(path.join(directory, "sessions.enc"));
       const d = createDecipheriv("aes-256-gcm", this.key, b.subarray(0, 12));

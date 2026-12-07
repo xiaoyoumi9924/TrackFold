@@ -1,23 +1,18 @@
-import { associateBackupFiles, checkedMediaFile, readBackup, type RecordsBackup } from "./backup.ts";
 import { actualExtension, originalAudioOutput, originalTranscodeNote, supportsAttachedCover, type ExportPreset } from "../shared/preferences.ts";
 import express from "express";
-import { isBilibiliLink, resolveBilibiliAudio, resolveVideo, saveVideo, videoErrorMessage, videoSourceUrl, type VideoPlan } from "./video.ts";
+import { isBilibiliLink, resolveBilibiliAudio, resolveVideo, saveVideo, videoSourceUrl, type VideoPlan } from "./video.ts";
 import { BilibiliLogin, inspectBilibili } from "./bilibili-login.ts";
 import { VideoQueue, type VideoRecord } from "./video-queue.ts";
 import multer from "multer";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, mkdtempSync, existsSync, lstatSync, statSync, readFileSync, writeFileSync, renameSync } from "node:fs";
-import { lstat, mkdtemp } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, existsSync, lstatSync, statSync, readFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { AccountPlatform, Batch, Job, Resource, AudioQueueState, RecoveryItem, VideoMetadata, VideoTask } from "../shared/types.ts";
 import { Batches } from "./batches.ts";
-import { readPlaylist } from "./playlists.ts";
-import { searchTracks, myPlaylists } from "./discovery.ts";
-import { separate, checkSeparationRuntime, startSeparationInstallation, separationInstallationBusy, cancelSeparationInstallation } from "./separation.ts";
+import { separate, checkSeparationRuntime, separationInstallationBusy, cancelSeparationInstallation } from "./separation.ts";
 import { loudnessFilter } from "./loudness.ts";
-import { exportLibrary } from "./library-export.ts";
-import { groupKey, organizeLibrary, validGroupName } from "./library-organize.ts";
 import { isNetworkFailure } from "../shared/retry-policy.ts";
 import { retryFailures } from "./retry-bulk.ts";
 import { CompletionTracker } from "./completion-notifications.ts";
@@ -30,8 +25,7 @@ import {
   publishAudio,
   type PublishedCandidate,
 } from "./storage.ts";
-import { chooseNative, nativePicker } from "./native-picker.ts";
-import { douyinBrowsers } from "./douyin-browser.ts";
+import { chooseNative } from "./native-picker.ts";
 import {
   resolveQishui,
   resolveQishuiTrack,
@@ -44,16 +38,13 @@ import {
 import {
   resolveInBrowser,
   resolveDouyinOriginalInBrowser,
-  openLogin,
   closeBrowser,
   inspectDouyinLogin,
-  forgetBrowser,
   loginWindowOpen,
 } from "./browser.ts";
-import { AccountStore, normalizeCookie } from "./accounts.ts";
+import { AccountStore } from "./accounts.ts";
 import { QishuiLogin } from "./qishui-login.ts";
 import { createVerificationServer } from "./verification-server.ts";
-import { readLocalQishuiCookie } from "./local-account.ts";
 import {
   libraryDefaults,
   librarySettings,
@@ -64,8 +55,13 @@ import {
   clipRange,
 } from "./library.ts";
 import { probe, convert, download, run, prepareArtwork } from "./media.ts";
-import { desktopOpenPath, parentPort, openVerificationWindow } from "./desktop-bridge.ts";
+import { desktopOpenPath, parentPort } from "./desktop-bridge.ts";
 import { clearStaleMedia, removeTemporary, reportLocalFailure } from "./temporary-media.ts";
+import { createStorageRouter } from "./routes/storage.ts";
+import { createAccountsRouter } from "./routes/accounts.ts";
+import { createVideoRouter } from "./routes/video.ts";
+import { createLibraryRouter } from "./routes/library.ts";
+import { createDiscoveryRouter } from "./routes/discovery.ts";
 
 const root = process.env.SHIYIN_APP_ROOT || process.cwd(),
   local = process.env.SHIYIN_DATA_DIR || path.join(root, ".local"),
@@ -208,6 +204,12 @@ let queuePaused = false;
 const running = new Set<Promise<void>>();
 const videoPreviews = new Map<string, { plan: VideoPlan; input: string; expires: number }>();
 const resolvingVideo = new Map<string, Promise<VideoPlan>>();
+const previewRequests = new Set<AbortController>();
+const deletingJobs = new Set<string>();
+const relocatingJobs = new Set<string>();
+const retryLocks = new Set<string>();
+const pendingDeletions = new Set<Promise<void>>();
+const exportingJobs = new Map<string, number>();
 function readVideoPlan(input: string, expected?: VideoMetadata) {
   const cookie = accounts.cookie("douyin");
   return resolveVideo(videoSourceUrl(expected?.platform, expected?.sourceId) || input, cookie, id => resolveInBrowser(profile, id, cookie), expected, accounts.cookie("bilibili"));
@@ -238,11 +240,14 @@ const videoQueue = new VideoQueue((task, input, outputDir, plan, signal) =>
   saveVideo(() => plan ? Promise.resolve(plan) : readVideoPlan(input, task), outputDir, temp, task, signal,
     () => videoQueue.save(task), file => prepareOutput(task.id, file)), 2, videoRecords, saveVideoRecord);
 const playlistRequests = new Set<AbortController>();
+const desktopSessionKey = process.env.SHIYIN_SESSION_KEY;
+delete process.env.SHIYIN_SESSION_KEY;
 const profile = path.join(local, "douyin-browser");
 const accounts = new AccountStore(
   local,
   existsSync(path.join(profile, "Default", "Cookies")) ||
     existsSync(path.join(profile, "Default", "Network", "Cookies")),
+  desktopSessionKey,
 );
 async function checkAccount(platform: AccountPlatform) {
   return accounts.check(platform, (cookie) =>
@@ -260,6 +265,7 @@ const qishuiLogin = new QishuiLogin(
   },
   undefined,
   local,
+  desktopSessionKey,
 );
 if (await qishuiLogin.restore()) {
   accounts.qishuiQrOpened();
@@ -686,68 +692,83 @@ app.use("/api", (req, res, next) => {
 app.use("/api/backup/preview", express.json({ limit: "12mb" }));
 app.use(["/api/library/organize", "/api/library/export", "/api/discovery/batches"], express.json({ limit: "1mb" }));
 app.use(express.json({ limit: "64kb" }));
-app.get("/api/health", async (_, res) => {
-  const tools = await Promise.all(
-    ["ffmpeg", "ffprobe"].map(async (cmd) => {
-      try {
-        await run(cmd, ["-version"]);
-        return true;
-      } catch {
-        return false;
-      }
-    }),
-  );
-  res.json({
-    ok: true,
-    ffmpeg: tools[0] && tools[1],
-    outputDir: storage.outputDir,
-    version: JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version,
-    desktop: !!parentPort,
-    browserReady: douyinBrowsers().length > 0,
-    nativePicker,
-  });
-});
-app.get("/api/settings", (_, res) => res.json(accountSettings()));
-function notificationSettings() {
-  return { enabled: notificationsEnabled, supported: !!parentPort, last: completionTracker?.last || null };
-}
-app.get("/api/notifications", (_, res) => res.json(notificationSettings()));
-app.post("/api/notifications", (req, res, next) => {
-  try {
-    const enabled = req.body?.enabled;
-    if (typeof enabled !== "boolean") throw new Error("通知设置无效。");
-    if (enabled && !parentPort) throw new Error("系统通知需要使用拾音桌面版。");
-    const temporary = notificationFile + ".pending";
-    writeFileSync(temporary, JSON.stringify({enabled}), {mode:0o600});
-    renameSync(temporary, notificationFile);
-    notificationsEnabled = enabled;
-    res.json(notificationSettings());
-  } catch (error) { next(error); }
-});
-function storageKind(value: unknown) {
-  if (value === undefined || value === "audio") return "audio";
-  if (value === "video") return "video";
-  throw new Error("请选择音频或视频保存位置。");
-}
-app.get("/api/storage", (req, res) => res.json(storage.describe(storageKind(req.query.kind))));
-app.post("/api/storage", async (req, res, next) => {
-  try {
-    res.json(await storage.update(req.body?.outputDir, storageKind(req.body?.kind)));
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/storage/check-folder", (req, res, next) => {
-  try { res.json({ path: existingDirectory(req.body?.path) }); }
-  catch (error) { next(error); }
-});
-app.post("/api/storage/choose-folder", async (req, res, next) => {
-  try {
-    res.json({ path: await chooseNative("folder", storage.describe(storageKind(req.body?.kind)).outputDir) });
-  } catch (e) {
-    next(e);
-  }
-});
+const appVersion = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
+app.use(createStorageRouter({
+  version: appVersion,
+  storage,
+  notificationFile,
+  getNotificationsEnabled: () => notificationsEnabled,
+  setNotificationsEnabled: enabled => { notificationsEnabled = enabled; },
+  getCompletionTracker: () => completionTracker,
+}));
+app.use(createAccountsRouter({
+  accounts,
+  profile,
+  bilibiliLogin,
+  qishuiLogin,
+  verification,
+  checkAccount,
+  accountSettings,
+}));
+app.use(createVideoRouter({
+  getClosing: () => closing,
+  storage,
+  videoQueue,
+  videoPreviews,
+  resolvingVideo,
+  deletingJobs,
+  relocatingJobs,
+  retryLocks,
+  readVideoPlan,
+  retryVideo,
+  register,
+  openFolder,
+  requireRecordRemoval,
+  runDeletion,
+  removeVideoRecord,
+}));
+app.use(createLibraryRouter({
+  local,
+  legacyOutput,
+  db,
+  storage,
+  jobs,
+  plans,
+  claimedUploads,
+  deletingJobs,
+  exportingJobs,
+  running,
+  batches,
+  videoQueue,
+  getClosing: () => closing,
+  getOrganization: () => organization,
+  setOrganization: next => { organization = next; },
+  publicJob,
+  savedFileExists,
+  audioSelection,
+  customPresets,
+  savePreset,
+  saveVideoRecord,
+}));
+app.use(createDiscoveryRouter({
+  temp,
+  accounts,
+  storage,
+  jobs,
+  plans,
+  batches,
+  previewRequests,
+  playlistRequests,
+  getClosing: () => closing,
+  getOrganization: () => organization,
+  checkAccount,
+  register,
+  readQishuiTrack,
+  downloadAudioStream,
+  prepareStreamFile,
+  createJob,
+  publicJob,
+}));
 app.post("/api/jobs/:id/choose-file", async (req, res, next) => {
   const job = jobs.get(String(req.params.id));
   if (job?.status !== "completed")
@@ -783,254 +804,6 @@ app.post("/api/jobs/:id/relocate", async (req, res, next) => {
     next(e);
   } finally { relocatingJobs.delete(job.id); }
 });
-app.post("/api/settings", async (req, res, next) => {
-  try {
-    const updates: Partial<Record<AccountPlatform, string>> = {};
-    for (const p of ["qishui", "douyin"] as const)
-      if (typeof req.body?.[p] === "string")
-        updates[p] = normalizeCookie(p, req.body[p]);
-    if (updates.qishui !== undefined) await qishuiLogin.cancel();
-    if (updates.douyin === "") await forgetBrowser(profile);
-    accounts.update(updates);
-    for (const p of ["qishui", "douyin"] as const)
-      if (updates[p]) await checkAccount(p);
-    res.json({ ...accountSettings(), ok: true });
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/accounts/:platform/check", async (req, res, next) => {
-  try {
-    const p = String(req.params.platform);
-    if (p !== "qishui" && p !== "douyin" && p !== "bilibili") throw new Error("请选择支持的平台。");
-    const account = await checkAccount(p);
-    res.json({ account, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.delete("/api/accounts/:platform", async (req, res, next) => {
-  try {
-    const p = String(req.params.platform);
-    if (p !== "qishui" && p !== "douyin" && p !== "bilibili") throw new Error("请选择支持的平台。");
-    if (p === "qishui") await qishuiLogin.cancel();
-    if (p === "douyin") await forgetBrowser(profile);
-    if (p === "bilibili") bilibiliLogin.cancel();
-    accounts.update({ [p]: "" });
-    res.json({ ok: true, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.get("/api/login/bilibili/qr", (_, res) => res.json({ qr: bilibiliLogin.current() }));
-app.post("/api/login/bilibili/qr", async (_, res, next) => {
-  try { res.json({ qr: await bilibiliLogin.create() }); }
-  catch (error) { next(error); }
-});
-app.get("/api/login/bilibili/qr/:id", async (req, res, next) => {
-  try { res.json({ qr: await bilibiliLogin.poll(req.params.id) }); }
-  catch (error) { next(error); }
-});
-app.delete("/api/login/bilibili/qr/:id", (req, res) => {
-  bilibiliLogin.cancel(req.params.id);
-  res.json({ ok: true });
-});
-app.post("/api/login/douyin", async (_, res, next) => {
-  try {
-    await openLogin(
-      profile,
-      () => {
-        accounts.browserLoginClosed();
-        void checkAccount("douyin").catch(() => {});
-      },
-      () => accounts.browserLoginOpened(),
-    );
-    res.json({ ok: true, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/login/qishui-local", async (_, res, next) => {
-  try {
-    const cookie = readLocalQishuiCookie();
-    await qishuiLogin.cancel();
-    accounts.update({ qishui: cookie }, "local");
-    await checkAccount("qishui");
-    res.json({ ok: true, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.post(
-  "/api/login/qishui/qr/:id/verification/open",
-  async (req, res, next) => {
-    try {
-      const url = await verification.open(String(req.params.id));
-      if (parentPort) openVerificationWindow(url);
-      else await run(process.platform === "darwin" ? "open" : "xdg-open", [url]);
-      res.json({ ok: true });
-    } catch (e) {
-      next(e);
-    }
-  },
-);
-app.post("/api/login/qishui/qr", async (_, res, next) => {
-  try {
-    const qr = await qishuiLogin.create();
-    accounts.qishuiQrOpened();
-    res.json({ qr, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.get("/api/login/qishui/qr", (_, res) => {
-  res.json({ qr: qishuiLogin.current(), ...accountSettings() });
-});
-app.get("/api/login/qishui/qr/:id", async (req, res, next) => {
-  try {
-    const qr = await qishuiLogin.poll(String(req.params.id));
-    accounts.qishuiQrProgress(qr.phase, qr.message);
-    if (qr.phase === "expired")
-      accounts.qishuiQrEnded("二维码已过期，请刷新后重新扫码。");
-    res.json({ qr, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-app.delete("/api/login/qishui/qr/:id", async (_, res, next) => {
-  try {
-    await qishuiLogin.cancel(String(_.params.id));
-    accounts.qishuiQrEnded("扫码已取消，账号状态可重新检查。");
-    res.json({ ok: true, ...accountSettings() });
-  } catch (e) {
-    next(e);
-  }
-});
-function videoInput(value: unknown) {
-  if (typeof value !== "string" || !value.trim() || value.length > 10000)
-    throw new Error("请粘贴一条视频分享链接。");
-  return value.trim();
-}
-
-app.post("/api/video/resolve", async (req, res, next) => {
-  try {
-    const input = videoInput(req.body?.input);
-    let pending = resolvingVideo.get(input);
-    if (!pending) {
-      if (resolvingVideo.size >= 2) throw new Error("有视频正在解析，请稍后再试。");
-      pending = readVideoPlan(input).finally(() => resolvingVideo.delete(input));
-      resolvingVideo.set(input, pending);
-    }
-    const plan = await pending;
-    const now = Date.now();
-    for (const [id, preview] of videoPreviews) if (preview.expires <= now) videoPreviews.delete(id);
-    if (videoPreviews.size >= 100) videoPreviews.delete(videoPreviews.keys().next().value!);
-    const id = randomUUID();
-    videoPreviews.set(id, { plan, input, expires: now + 5 * 60_000 });
-    res.json({ id, ...plan.metadata });
-  } catch (error) { next(new Error(videoErrorMessage(error))); }
-});
-app.post("/api/video", (req, res, next) => {
-  try {
-    if (closing) throw new Error("拾音正在退出。");
-    const previewId = req.body?.previewId;
-    const destination = () => req.body?.outputDir === undefined
-      ? storage.directory("video") : existingDirectory(req.body.outputDir);
-    if (previewId !== undefined) {
-      const preview = typeof previewId === "string" ? videoPreviews.get(previewId) : undefined;
-      if (!preview || preview.expires <= Date.now()) return res.status(410).json({ error: "解析结果已过期，请重新解析链接。" });
-      return res.json(publicVideo(videoQueue.add(storableVideoLink(preview.input), destination(), preview.plan)));
-    }
-    const input = videoInput(req.body?.input);
-    res.json(publicVideo(videoQueue.add(storableVideoLink(input), destination())));
-  } catch (error) { next(error); }
-});
-function storableVideoLink(input: string) {
-  try {
-    const url = new URL(extractLink(input));
-    const pageKey = isBilibiliLink(url) ? "p" : "modal_id";
-    const page = url.searchParams.get(pageKey);
-    url.search = "";
-    url.hash = "";
-    if (page && /^\d+$/.test(page)) url.searchParams.set(pageKey, page);
-    return url.href;
-  } catch { return `无效链接 ${createHash("sha256").update(input).digest("hex")}`; }
-}
-app.post("/api/video/resolve-audio", (req, res, next) => {
-  try {
-    const preview = typeof req.body?.previewId === "string" && videoPreviews.get(req.body.previewId);
-    if (!preview || preview.expires <= Date.now()) throw new Error("解析结果已过期，请重新解析视频。");
-    if (preview.plan.metadata.platform !== "bilibili" || !preview.plan.audioPlan?.streams.length)
-      throw new Error("平台没有返回可提取的音轨。");
-    res.json(register(preview.plan.audioPlan));
-  } catch (error) { next(error); }
-});
-app.post("/api/video/:id/retry", async (req, res, next) => {
-  try { res.json(publicVideo(await retryVideo(req.params.id))); }
-  catch (error) { next(error); }
-});
-app.post("/api/video/:id/cancel", (req, res, next) => {
-  try { res.json(publicVideo(videoQueue.cancel(req.params.id))); }
-  catch (error) { next(error); }
-});
-function publicVideo(task: VideoTask) {
-  const { checksum: _checksum, ...visible } = task;
-  return { ...visible, fileExists: task.status === "completed" ? !task.detached && !!task.filePath && existsSync(task.filePath) : undefined };
-}
-async function savedVideo(id: string) {
-  const task = videoQueue.tasks.get(id);
-  if (task?.status !== "completed" || !task.filePath || task.detached) return undefined;
-  const stat = await lstat(task.filePath).catch(() => undefined);
-  return stat?.isFile() ? task.filePath : undefined;
-}
-app.get("/api/video/:id/media", async (req, res) => {
-  const file = await savedVideo(req.params.id);
-  if (!file) return res.sendStatus(404);
-  res.sendFile(file);
-});
-app.post("/api/video/:id/open-folder", async (req, res, next) => {
-  try {
-    const file = await savedVideo(req.params.id);
-    if (!file) return res.status(404).json({ error: "视频文件已移走或删除。" });
-    await openFolder(path.dirname(file));
-    res.json({ ok: true });
-  } catch (error) { next(error); }
-});
-app.post("/api/video/:id/relocate", async (req, res, next) => {
-  const task = videoQueue.tasks.get(req.params.id);
-  if (task?.status !== "completed" || !task.checksum)
-    return res.status(400).json({ error: "此视频没有可用的文件校验记录，请重新导入。" });
-  if (deletingJobs.has(task.id) || relocatingJobs.has(task.id))
-    return res.status(409).json({ error: "视频记录正在更新，请稍后重试。" });
-  relocatingJobs.add(task.id);
-  try {
-    const selected = await chooseNative("file", task.filePath ? path.dirname(task.filePath) : storage.describe("video").outputDir);
-    if (!selected) return res.json(null);
-    if (!await checkedMediaFile(selected, task.checksum, "video")) throw new Error("文件与原视频不一致，请选择备份中的原视频。");
-    if (videoQueue.tasks.get(task.id) !== task) throw new Error("视频记录已变化，请刷新后重试。");
-    task.filePath = selected;
-    task.detached = undefined;
-    videoQueue.save(task);
-    res.json(publicVideo(task));
-  } catch (error) { next(error); }
-  finally { relocatingJobs.delete(task.id); }
-});
-app.get("/api/videos", (_, res) => res.json([...videoQueue.tasks.values()].reverse().map(publicVideo)));
-app.get("/api/video-current", (_, res) => {
-  const task = [...videoQueue.tasks.values()].at(-1);
-  res.json(task ? publicVideo(task) : null);
-});
-app.get("/api/video/queue", (_, res) => res.json(videoQueue.state()));
-app.post("/api/video/queue", (req, res) => {
-  if (typeof req.body?.paused !== "boolean") return res.status(400).json({ error: "队列状态无效。" });
-  res.json(videoQueue.setPaused(req.body.paused));
-});
-app.get("/api/video/:id", (req, res) => {
-  const task = videoQueue.tasks.get(req.params.id);
-  if (!task) return res.status(404).json({ error: "视频任务不存在，请重新解析。" });
-  res.json(publicVideo(task));
-});
-
 app.post("/api/resolve", async (req, res, next) => {
   try {
     const input = String(req.body.input || "").trim();
@@ -1039,86 +812,6 @@ app.post("/api/resolve", async (req, res, next) => {
   } catch (e) {
     next(e);
   }
-});
-const previewRequests = new Set<AbortController>();
-app.post("/api/discovery/preview", async (req, res, next) => {
-  if (closing) return res.status(409).json({ error: "拾音正在退出。" });
-  if (previewRequests.size >= 3) return res.status(429).json({ error: "试听请求较多，请稍后再试。" });
-  if (typeof req.body?.id !== "string" || !/^[1-9]\d{5,24}$/.test(req.body.id))
-    return res.status(400).json({ error: "歌曲编号无效。" });
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
-  previewRequests.add(controller);
-  const disconnected = () => { if (!res.writableEnded) controller.abort(); };
-  res.on("close", disconnected);
-  let scratch: string | undefined;
-  try {
-    const plan = await readQishuiTrack(req.body.id, { signal, preview: true });
-    const choice = plan.resource.choices.find(item => item.format === "m4a" || item.format === "aac");
-    const stream = plan.streams.find(item => item.id === (choice?.id ?? plan.resource.choices[0]?.id));
-    if (!stream) throw new Error("这首歌暂时没有可用的试听资源。");
-    scratch = await mkdtemp(path.join(temp, "试听-"));
-    const downloaded = path.join(scratch, "source.bin");
-    await downloadAudioStream(stream, downloaded, signal, () => {}, 48 * 1024 * 1024);
-    const source = await prepareStreamFile(stream, downloaded, scratch, signal);
-    const preview = path.join(scratch, "preview.mp3");
-    await run("ffmpeg", ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", source,
-      "-map", "0:a:0", "-vn", "-t", "60", "-c:a", "libmp3lame", "-b:a", "128k", preview], signal);
-    res.type("mp3");
-    await new Promise<void>((resolve, reject) => res.sendFile(preview, error => error ? reject(error) : resolve()));
-  } catch (error) { if (!res.destroyed) next(error); }
-  finally {
-    res.off("close", disconnected);
-    previewRequests.delete(controller);
-    if (scratch) await removeTemporary(scratch, true);
-  }
-});
-app.get("/api/discovery/batches", (_, res) => res.json(batches.discoveryHistory(id => {
-  const job = jobs.get(id);
-  return !!job && job.status !== "completed";
-})));
-app.post("/api/discovery/batches", (req, res, next) => {
-  try {
-    if (closing) throw new Error("拾音正在退出。");
-    const { tracks, title, format, allowPreview } = req.body ?? {};
-    if (format !== undefined && format !== "mp3" && format !== "m4a" && format !== "original")
-      throw new Error("请选择有效输出格式。");
-    const autoSave = format === undefined ? undefined : {
-      ...organization, format, outputDir: existingDirectory(storage.outputDir), allowPreview: allowPreview === true,
-    };
-    res.status(201).json(batches.createDiscovery(tracks, title, autoSave));
-  } catch (error) { next(error); }
-});
-app.get("/api/discovery/batches/:id", (req, res, next) => {
-  try { res.json(batches.discoveryBatch(req.params.id)); }
-  catch (error) { next(error); }
-});
-app.post("/api/discovery/batches/:id/:action", async (req, res, next) => {
-  try {
-    if (closing) throw new Error("拾音正在退出。");
-    const batch = batches.discoveryBatch(req.params.id);
-    if (req.params.action === "stop") res.json(batches.cancel(batch.id));
-    else if (req.params.action === "retry") res.json(batches.resumeDiscovery(batch.id));
-    else if (req.params.action === "resource") {
-      const item = batch.items.find(item => item.id === req.body?.itemId);
-      if (item?.status !== "ready" || !item.track) throw new Error("这首歌曲还未解析完成。");
-      const plan = item.resource && plans.get(item.resource.token);
-      res.json(plan && !planNeedsRefresh(plan) ? plan.resource
-        : register(await readQishuiTrack(item.track.id)));
-    } else res.sendStatus(404);
-  } catch (error) { next(error); }
-});
-app.post("/api/discovery/search", async (req, res, next) => {
-  try { res.json({ items: await searchTracks(req.body.keyword, accounts.cookie("qishui")) }); }
-  catch (e) { next(e); }
-});
-app.get("/api/discovery/my-playlists", async (_, res, next) => {
-  try {
-    const account = await checkAccount("qishui");
-    if (account.status !== "connected") throw new Error("请先在设置中连接并确认汽水账号，再读取歌单。");
-    res.json(await myPlaylists(accounts.cookie("qishui")));
-  }
-  catch (e) { next(e); }
 });
 const upload = multer({
   dest: temp,
@@ -1163,21 +856,6 @@ app.delete("/api/uploads/:token", async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get("/api/library/settings", (_, res) => res.json(organization));
-app.post("/api/library/settings", (req, res, next) => {
-  try {
-    const nextSettings = librarySettings(req.body);
-    writeFileSync(
-      path.join(local, "library.json"),
-      JSON.stringify(nextSettings),
-      { mode: 0o600 },
-    );
-    organization = nextSettings;
-    res.json(organization);
-  } catch (e) {
-    next(e);
-  }
-});
 function savedFileExists(job: Job) {
   const file = jobFile(job, legacyOutput);
   return job.status === "completed" && !deletingJobs.has(job.id) && !!file && existsSync(file);
@@ -1186,14 +864,6 @@ function audioSelection(resource: Resource, choice: string) {
   const selected = resource.choices.find(item => item.id === choice);
   return selected ? { quality: selected.quality, bitrate: selected.bitrate, format: selected.format } : undefined;
 }
-app.post("/api/library/match", (req, res, next) => {
-  try {
-    const plan = plans.get(req.body.token) || claimedUploads.get(req.body.token);
-    if (!plan) return res.json({ job: null });
-    const saved = findSaved(jobs.values(), plan.resource, req.body.format, audioSelection(plan.resource, req.body.choice), savedFileExists);
-    res.json({ job: saved ? publicJob(saved) : null });
-  } catch (error) { next(error); }
-});
 app.get("/api/jobs/:id/audio-codec", async (req, res, next) => {
   try {
     const job = jobs.get(String(req.params.id));
@@ -1325,167 +995,6 @@ app.post(
     }
   },
 );
-function playlistNames(): string[] {
-  const names = new Map<string, string>();
-  for (const row of db.prepare("SELECT key, name FROM library_playlists ORDER BY rowid").all())
-    names.set(String(row.key), String(row.name));
-  for (const job of jobs.values()) {
-    if (job.status !== "completed") continue;
-    for (const name of job.groups || []) if (!names.has(groupKey(name))) names.set(groupKey(name), name);
-  }
-  return [...names.values()];
-}
-
-function updateLibraryRows(updates: Job[]) {
-  const update = db.prepare("UPDATE jobs SET value = ? WHERE id = ?");
-  for (const job of updates) {
-    if (update.run(JSON.stringify(job), job.id).changes !== 1)
-      throw new Error("部分音频记录已变化，请刷新后重试。");
-  }
-}
-
-const backupLimit = 12 * 1024 ** 2;
-let pendingRestore: { id: string; backup: RecordsBackup; expires: number } | undefined;
-let restoring = false;
-function canRestoreRecords() {
-  return !closing && !jobs.size && !videoQueue.tasks.size && !batches.pending && !videoQueue.busy &&
-    !playlistNames().length && !customPresets().length;
-}
-app.get("/api/backup", (_, res, next) => {
-  try {
-    const backup = readBackup({
-      schema: "shiyin-records", version: 1, createdAt: new Date().toISOString(), audio: [...jobs.values()],
-      video: [...videoQueue.tasks.values()].map(task => ({ task, ...videoQueue.request(task.id) })),
-      groups: playlistNames(), presets: customPresets(),
-    });
-    const json = JSON.stringify(backup);
-    if (Buffer.byteLength(json) > backupLimit) throw new Error("记录备份超出 12 MB，无法生成。");
-    res.set("Cache-Control", "no-store").attachment(`Shiyin-records-${backup.createdAt.slice(0, 10)}.json`).type("json").send(json);
-  } catch (error) { next(error); }
-});
-app.post("/api/backup/preview", (req, res, next) => {
-  try {
-    const backup = readBackup(req.body);
-    const id = randomUUID();
-    pendingRestore = { id, backup, expires: Date.now() + 15 * 60_000 };
-    res.json({
-      id, createdAt: backup.createdAt, canRestore: !restoring && canRestoreRecords(),
-      audio: backup.audio.length, video: backup.video.length, favorites: backup.audio.filter(job => job.favorite).length,
-      groups: backup.groups.length, presets: backup.presets.length,
-    });
-  } catch (error) { next(error); }
-});
-app.post("/api/backup/restore", async (req, res, next) => {
-  if (restoring || !canRestoreRecords()) return res.status(409).json({error: "当前资料库已有记录、歌单或预设。请选择空资料库恢复。"});
-  const pending = pendingRestore;
-  if (!pending || pending.id !== req.body?.id || pending.expires <= Date.now()) return res.status(400).json({error: "备份预览已过期，请重新打开。"});
-  restoring = true;
-  try {
-    const { backup } = pending;
-    await associateBackupFiles(backup, legacyOutput);
-    if (pendingRestore !== pending) return res.status(409).json({error: "已打开另一份备份，请重新预览确认。" });
-    if (!canRestoreRecords()) return res.status(409).json({error: "资料库在检查期间已有改动，恢复已停止。"});
-    const writeJob = db.prepare("INSERT INTO jobs (id,value) VALUES (?,?)");
-    const writeGroup = db.prepare("INSERT INTO library_playlists (key,name) VALUES (?,?)");
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const job of backup.audio) writeJob.run(job.id, JSON.stringify(job));
-      for (const record of backup.video) saveVideoRecord(record);
-      for (const name of backup.groups) writeGroup.run(groupKey(name), name);
-      for (const preset of backup.presets) savePreset(preset);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    for (const job of backup.audio) jobs.set(job.id, job);
-    for (const record of backup.video) videoQueue.restoreRecord(record);
-    if (pendingRestore === pending) pendingRestore = undefined;
-    res.json({ ok: true });
-  } catch (error) { next(error); }
-  finally { restoring = false; }
-});
-
-app.get("/api/library/playlists", (_, res) => res.json({ playlists: playlistNames() }));
-app.post("/api/library/playlists", (req, res, next) => {
-  try {
-    const { action } = req.body || {};
-    if (!["create", "rename", "remove"].includes(action)) throw new Error("歌单操作无效。");
-    const name = validGroupName(req.body?.name);
-    const key = groupKey(name);
-    const names = new Map(playlistNames().map(existing => [groupKey(existing), existing]));
-    const replacement = action === "rename" ? validGroupName(req.body?.newName) : name;
-    const replacementKey = groupKey(replacement);
-    if (action === "create") {
-      if (names.has(key)) throw new Error("已存在同名歌单。");
-      if (names.size >= 200) throw new Error("歌单数量已达上限，请先移除不需要的歌单。");
-    } else {
-      if (!names.has(key)) throw new Error("歌单已不存在，请刷新后重试。");
-      if (action === "rename" && replacementKey !== key && names.has(replacementKey))
-        throw new Error("已存在同名歌单。");
-    }
-
-    const updates: Job[] = [];
-    if (action !== "create") {
-      for (const job of jobs.values()) {
-        if (job.status !== "completed" || !job.groups?.some(group => groupKey(group) === key)) continue;
-        if (deletingJobs.has(job.id)) throw new Error("歌单中有歌曲正在移除，请稍后重试。");
-        const groups = action === "remove"
-          ? job.groups.filter(group => groupKey(group) !== key)
-          : job.groups.map(group => groupKey(group) === key ? replacement : group);
-        updates.push({ ...job, groups });
-      }
-    }
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      if (action !== "create") db.prepare("DELETE FROM library_playlists WHERE key = ?").run(key);
-      if (action !== "remove") db.prepare("INSERT INTO library_playlists (key, name) VALUES (?, ?)").run(replacementKey, replacement);
-      updateLibraryRows(updates);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    for (const job of updates) jobs.set(job.id, job);
-    res.json({ playlists: playlistNames(), jobs: updates.map(publicJob) });
-  } catch (error) { next(error); }
-});
-app.post("/api/library/organize", (req, res, next) => {
-  try {
-    if (Array.isArray(req.body?.ids) && req.body.ids.some((id: unknown) => typeof id === "string" && deletingJobs.has(id)))
-      throw new Error("所选音频正在移除，请稍后重试。");
-    const updates = organizeLibrary(req.body?.ids, req.body?.action, req.body?.value, jobs, playlistNames());
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      updateLibraryRows(updates);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    for (const job of updates) jobs.set(job.id, job);
-    res.json({ jobs: updates.map(publicJob), playlists: playlistNames() });
-  } catch (error) { next(error); }
-});
-const exportingJobs = new Map<string, number>();
-app.post("/api/library/export", async (req, res, next) => {
-  if (Array.isArray(req.body.ids) && req.body.ids.some((id: unknown) => typeof id === "string" && deletingJobs.has(id))) return next(new Error("所选音频正在移除，请稍后重试。"));
-  const ids = new Set<string>(Array.isArray(req.body.ids) ? req.body.ids.filter((id: unknown) => typeof id === "string") : []);
-  for (const id of ids) exportingJobs.set(id, (exportingJobs.get(id) || 0) + 1);
-  const task = exportLibrary(req.body.ids, req.body.format, jobs, storage.outputDir, legacyOutput);
-  const tracking = task.then(() => {}, () => {});
-  running.add(tracking);
-  try { res.status(201).json(await task); }
-  catch (error) { next(error); }
-  finally {
-    running.delete(tracking);
-    for (const id of ids) {
-      const count = exportingJobs.get(id)! - 1;
-      if (count) exportingJobs.set(id, count);
-      else exportingJobs.delete(id);
-    }
-  }
-});
 function audioQueueState(): AudioQueueState {
   return {
     paused: queuePaused,
@@ -1630,94 +1139,6 @@ app.post('/api/extension/bilibili', async (req, res, next) => {
     res.json({ ...publicJob(job), reused: before === jobs.size });
   } catch (error) { next(error); }
 });
-app.get("/api/batches", (_, res) => res.json(batches.list()));
-app.post("/api/playlists", async (req, res, next) => {
-  const controller = new AbortController();
-  playlistRequests.add(controller);
-  const disconnected = () => {
-    if (!res.writableEnded) controller.abort();
-  };
-  res.on("close", disconnected);
-  try {
-    const playlist = await readPlaylist(
-      req.body.input,
-      accounts.cookie("qishui"),
-      { signal: controller.signal },
-    );
-    controller.signal.throwIfAborted();
-    if (req.body.browse === true) return res.json(playlist);
-    res.status(201).json(batches.importPlaylist(playlist));
-  } catch (e) {
-    if (!res.destroyed) next(e);
-  } finally {
-    playlistRequests.delete(controller);
-    res.off("close", disconnected);
-  }
-});
-app.post("/api/batches/:id/check-playlist", async (req, res, next) => {
-  const controller = new AbortController();
-  playlistRequests.add(controller);
-  const disconnected = () => { if (!res.writableEnded) controller.abort(); };
-  res.on("close", disconnected);
-  try {
-    const batch = batches.get(String(req.params.id));
-    if (!batch.playlist?.comparisonReady) throw new Error("旧清单无法确认完整，请先重新展开歌单，再检查更新。");
-    const playlist = await readPlaylist(batch.playlist.id, accounts.cookie("qishui"), { signal: controller.signal });
-    controller.signal.throwIfAborted();
-    res.status(201).json(batches.comparePlaylist(batch.id, playlist));
-  } catch (e) { if (!res.destroyed) next(e); }
-  finally { playlistRequests.delete(controller); res.off("close", disconnected); }
-});
-app.post("/api/batches/:id/resolve-selected", (req, res, next) => {
-  try {
-    res.json(batches.resolveSelected(String(req.params.id), req.body.itemIds));
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/batches", (req, res, next) => {
-  try {
-    res.status(201).json(batches.create(req.body.input));
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/batches/:id/cancel", (req, res, next) => {
-  try {
-    res.json(batches.cancel(String(req.params.id)));
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/batches/:id/items/:itemId/retry", (req, res, next) => {
-  try {
-    res.json(batches.retry(String(req.params.id), String(req.params.itemId), id => jobs.has(id)));
-  } catch (e) {
-    next(e);
-  }
-});
-app.post("/api/batches/:id/items/:itemId/submit", (req, res, next) => {
-  try {
-    const id = String(req.params.id);
-    const discovery = batches.get(id).discovery;
-    const result = batches.submit(id, String(req.params.itemId), (resource) => {
-      const refreshed = discovery && req.body?.token ? plans.get(String(req.body.token))?.resource : undefined;
-      if (discovery && req.body?.token && (refreshed?.platform !== resource.platform || refreshed.sourceId !== resource.sourceId))
-        throw new Error("解析结果已失效，请重新查看此歌曲。");
-      return createJob({ ...req.body, token: refreshed?.token ?? resource.token }, id);
-    });
-    const job = jobs.get(result.jobId);
-    res
-      .status(result.created ? 201 : 200)
-      .json({ ...result, job: job ? publicJob(job) : undefined });
-  } catch (e) {
-    next(e);
-  }
-});
-const deletingJobs = new Set<string>();
-const relocatingJobs = new Set<string>();
-const retryLocks = new Set<string>();
-const pendingDeletions = new Set<Promise<void>>();
 function requireRecordRemoval(body: unknown) {
   const mode = (body as { mode?: unknown } | undefined)?.mode;
   if (mode !== undefined && mode !== "record")
@@ -1800,20 +1221,6 @@ app.post("/api/jobs/:id/remove", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.post("/api/video/:id/remove", async (req, res, next) => {
-  try {
-    const id = req.params.id;
-    const task = videoQueue.tasks.get(id);
-    if (!task) return res.status(404).json({ error: "视频任务不存在。" });
-    requireRecordRemoval(req.body);
-    await runDeletion(id, async () => {
-      if (retryLocks.has(id)) throw new Error("视频正在恢复，请稍后再删除。");
-      if (relocatingJobs.has(id)) throw new Error("视频正在重新关联，请稍后再移除记录。");
-      removeVideoRecord(id);
-    });
-    res.json({ ok: true });
-  } catch (error) { next(error); }
-});
 app.post("/api/jobs/clear-incomplete", (req, res, next) => {
   const ids: unknown = req.body?.ids;
   if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id)) {
@@ -2059,11 +1466,6 @@ app.post("/api/jobs/:id/retry", async (req, res, next) => {
     if (!job) return res.status(400).json({error:"该任务当前不能重试。"});
     res.json(publicJob(await retryRemote(job)));
   } catch(error) { next(error); }
-});
-app.get("/api/separation/status", async (_, res) => res.json(await checkSeparationRuntime()));
-app.post("/api/separation/install", async (_, res, next) => {
-  try { res.status(202).json(await startSeparationInstallation()); }
-  catch (error) { next(error); }
 });
 let separationBusy = false;
 app.post("/api/jobs/:id/separate", async (req, res, next) => {
