@@ -23,10 +23,12 @@ import LibraryGroupDialog from "./components/LibraryGroupDialog.vue";
 import { localBatch } from "./local-batch";
 import { fileFormat } from "../shared/library-filters";
 import { originalAudioNote } from "../shared/preferences";
-import { canBatchRetry } from "../shared/retry-policy";
 import { usePlayer } from "./composables/usePlayer";
 import { useAccounts } from "./composables/useAccounts";
 import { useVideos } from "./composables/useVideos";
+import { usePlaylists } from "./composables/usePlaylists";
+import { useJobs } from "./composables/useJobs";
+import { usePolling } from "./composables/usePolling";
 import {
   AudioLines,
   ArrowDownToLine,
@@ -62,58 +64,12 @@ import type {
   Resource,
   Job,
   AudioMetadata,
-  AudioQueueState,
 } from "../shared/types";
-const playlistNames = ref<string[]>([]);
-const libraryUpdating=ref(false);
-const groupJobIds=ref<string[] | null>(null);
-let jobsRevision=0;
-const groupKey = (name: string) => name.normalize("NFC").trim().toLocaleLowerCase("zh-CN");
-const allGroups = computed(() => {
-  const names = new Map(playlistNames.value.map(name => [groupKey(name), name]));
-  for (const job of jobs.value) {
-    if (job.status !== "completed") continue;
-    for (const name of job.groups || []) if (!names.has(groupKey(name))) names.set(groupKey(name), name);
-  }
-  return [...names.values()];
-});
-const assignedGroups=computed(()=>{
-  const chosen=new Set(groupJobIds.value||[]), seen=new Map<string,string>();
-  for(const job of jobs.value) if(chosen.has(job.id)) for(const name of job.groups||[]) seen.set(name.normalize('NFC').toLocaleLowerCase('zh-CN'),name);
-  return [...seen.values()];
-});
-async function updateLibrary(ids:string[],action:'favorite'|'add-group'|'remove-group',value:boolean|string) {
-  if(libraryUpdating.value) throw new Error('正在整理音频，请稍候。');
-  libraryUpdating.value=true; jobsRevision++;
-  try {
-    const result: { jobs: Job[]; playlists?: string[] } = await post('/api/library/organize', { ids, action, value });
-    jobsRevision++;
-    const byId=new Map(result.jobs.map(job=>[job.id,job]));
-    jobs.value=jobs.value.map(job=>byId.get(job.id)||job);
-    if (result.playlists) playlistNames.value = result.playlists;
-  } finally { jobsRevision++;libraryUpdating.value=false; }
-}
-async function toggleFavorite(job:Job) {
-  try {await updateLibrary([job.id],'favorite',!job.favorite);}
-  catch(e){toast((e as Error).message);}
-}
-function groupChanged(message:string) { groupJobIds.value=null;toast(message); }
-
-async function renameOrCreatePlaylist(action: "create" | "rename" | "remove", name: string, newName?: string) {
-  if (libraryUpdating.value) throw new Error("正在整理音频，请稍候。");
-  libraryUpdating.value = true;
+let jobsRevision = 0;
+const getJobsRevision = () => jobsRevision;
+const bumpJobsRevision = () => {
   jobsRevision++;
-  try {
-    const result: { playlists: string[]; jobs: Job[] } = await post("/api/library/playlists", { action, name, newName });
-    jobsRevision++;
-    const updates = new Map(result.jobs.map(job => [job.id, job]));
-    jobs.value = jobs.value.map(job => updates.get(job.id) || job);
-    playlistNames.value = result.playlists;
-  } finally {
-    jobsRevision++;
-    libraryUpdating.value = false;
-  }
-}
+};
 
 const localBatchMode = ref(localBatch.items.length > 0);
 const localPanel = ref<InstanceType<typeof LocalBatchPanel>>();
@@ -129,25 +85,6 @@ const songMetadata = ref<AudioMetadata | undefined>();
 const forceCopy = ref(false);
 
 const editingJob = ref<Job | null>(null);
-const removingAudio = new Set<string>();
-async function removeAudio(job: Job) {
-  if (removingAudio.has(job.id)) return;
-  removingAudio.add(job.id);
-  try {
-    await post(`/api/jobs/${encodeURIComponent(job.id)}/remove`);
-    if (playing.value === job.id) {
-      playerAudio.value?.pause();
-      playing.value = "";
-    }
-    jobsRevision++;
-    jobs.value = jobs.value.filter(item => item.id !== job.id);
-    playbackIds.value = playbackIds.value.filter(id => id !== job.id);
-    await refresh();
-    toast("已移除记录，音频文件仍在原处。");
-  } catch (error) {
-    toast((error as Error).message, 9000);
-  } finally { removingAudio.delete(job.id); }
-}
 const editorMode = ref<"clip" | "organize">("clip");
 function editClip(job: Job, mode: "clip" | "organize" = "clip") {
   playerAudio.value?.pause();
@@ -233,22 +170,16 @@ const {
   confirmPlaybackStopped,
   onShutdownVideoClear: () => { playingVideo.value = null; },
 });
-async function refreshPlaylists() {
-  const revision = jobsRevision;
-  try {
-    const result: { playlists?: string[] } = await api("/api/library/playlists");
-    if (revision === jobsRevision && Array.isArray(result.playlists)) playlistNames.value = result.playlists;
-  } catch (error) { toast((error as Error).message); }
-}
 watch(page, current => {
-  if (current === "files") void refreshPlaylists();
+  if (current === "files") {
+    void refreshPlaylists();
+    void refresh();
+  }
+  if (current === "tasks") void refresh();
   if (current === "settings") void loadSettings().catch(() => {});
   wakePolling();
 });
 const desktop = "shiyinDesktop" in window;
-let pollTimer: ReturnType<typeof setTimeout> | undefined;
-let pollingActive = false;
-let pollDisposed = false;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let resourceRequest = 0;
 function toast(message: string, duration = 4500) {
@@ -289,21 +220,63 @@ const {
   toast,
   pauseForPreview,
 });
-const queueState = ref<AudioQueueState | null>(null);
-const queueBusy = ref(false);
-let queueRevision = 0;
-async function setQueuePaused(paused: boolean) {
-  if (!queueState.value || queueState.value.paused === paused || queueBusy.value) return;
-  queueBusy.value = true;
-  queueRevision++;
-  try {
-    queueState.value = await post("/api/queue", { paused });
-    queueRevision++;
-    await refresh();
-    wakePolling();
-  } catch (e) { toast((e as Error).message); }
-  finally { queueBusy.value = false; }
-}
+const {
+  playlistNames,
+  libraryUpdating,
+  groupJobIds,
+  allGroups,
+  assignedGroups,
+  refreshPlaylists,
+  updateLibrary,
+  toggleFavorite,
+  groupChanged,
+  renameOrCreatePlaylist,
+} = usePlaylists({
+  jobs,
+  api,
+  post,
+  toast,
+  getJobsRevision,
+  bumpJobsRevision,
+});
+const {
+  queueState,
+  queueBusy,
+  retryingJobs,
+  separating,
+  activeJobs,
+  failedJobs,
+  recoverableJobs,
+  completeJobs,
+  refresh,
+  setQueuePaused,
+  bulkRetryBusy,
+  bulkRetryMessage,
+  bulkRetryErrors,
+  retryFailedJobs,
+  removeAudio,
+  separateJob,
+  retry,
+  cancel,
+  clearTaskRecords,
+  revealJob,
+  openJobFolder,
+} = useJobs({
+  jobs,
+  api,
+  post,
+  toast,
+  page,
+  mode,
+  playing,
+  playerAudio,
+  playbackIds,
+  libraryUpdating,
+  getJobsRevision,
+  bumpJobsRevision,
+  editClip,
+  wakePolling: () => polling.wakePolling(),
+});
 
 const pendingPlaylistInput = ref("");
 const reviewingBatchItem = ref<{ batchId: string; itemId: string }>();
@@ -354,7 +327,6 @@ const {
   openSettings,
   onFastPollNeeded: wakePolling,
 });
-const retryingJobs = ref(new Set<string>());
 const recoveryJobId = ref("");
 const audioDestinationReady = ref(false);
 const songOptionsOpen = ref(false);
@@ -377,46 +349,11 @@ function invalidateResource() {
 function discardUpload(uploaded: Resource) {
   void api(`/api/uploads/${encodeURIComponent(uploaded.token)}`, { method: "DELETE" }).catch(() => {});
 }
-const activeJobs = computed(() =>
-  jobs.value.filter(
-    (j) => !["completed", "failed", "cancelled"].includes(j.status),
-  ),
-);
-watch(input, () => {
-  invalidateResource();
-  error.value = "";
-}, { flush: "sync" });
-watch(mode, () => {
-  invalidateResource();
-  error.value = "";
-}, { flush: "sync" });
 watch(localBatchMode, () => {
   if (mode.value !== "file") return;
   invalidateResource();
   error.value = "";
 }, { flush: "sync" });
-const failedJobs = computed(() => jobs.value.filter(job => job.status === "failed"));
-const recoverableJobs = computed(() => failedJobs.value.filter(canBatchRetry));
-const bulkRetryBusy = ref(false);
-const bulkRetryMessage = ref("");
-const bulkRetryErrors = ref<{id:string; title:string; message:string}[]>([]);
-async function retryFailedJobs() {
-  if (bulkRetryBusy.value || queueState.value?.paused || !recoverableJobs.value.length) return;
-  const selected = recoverableJobs.value.slice(0, 20);
-  bulkRetryBusy.value = true; bulkRetryMessage.value = ""; bulkRetryErrors.value = [];
-  try {
-    const data: {results: {id:string; status:"started"|"skipped"|"failed"; message:string}[]} = await post("/api/jobs/retry-failed", {ids:selected.map(job=>job.id)});
-    const count = (status:string) => data.results.filter(item=>item.status===status).length;
-    bulkRetryMessage.value = `已重新发起 ${count("started")} 项，未能重新发起 ${count("failed")} 项，状态变化或暂停而跳过 ${count("skipped")} 项。结果以任务状态为准。`;
-    bulkRetryErrors.value = data.results.filter(item => item.status !== "started").map(item => ({ id: item.id, title: selected.find(job => job.id === item.id)?.title || "任务", message: item.message }));
-    await refresh();
-    wakePolling();
-  } catch(error) { bulkRetryMessage.value = (error as Error).message; await refresh(); }
-  finally { bulkRetryBusy.value = false; }
-}
-const completeJobs = computed(() =>
-  jobs.value.filter((j) => j.status === "completed"),
-);
 const platformName = (p: string) =>
   ({ qishui: "汽水音乐", douyin: "抖音视频", local: "本地文件", bilibili: "B 站" })[p] || p;
 const statusName = (s: string) =>
@@ -455,13 +392,6 @@ function finishDiscoveryBatch(id: string) {
 const watchingVideos = computed(() => page.value === "tasks" || page.value === "video");
 watch(watchingVideos, active => { if (active) void refreshVideos(); });
 
-async function refresh() {
-  const revision = queueRevision;
-  const jobRevision = jobsRevision;
-  const [jobResult, queueResult] = await Promise.allSettled([api("/api/jobs"), api("/api/queue")]);
-  if (jobResult.status === "fulfilled" && jobRevision === jobsRevision && !libraryUpdating.value) jobs.value = jobResult.value;
-  if (queueResult.status === "fulfilled" && revision === queueRevision && !queueBusy.value) queueState.value = queueResult.value;
-}
 function showResource(result: Resource) {
   resource.value = result;
   songOptionsOpen.value = result.platform === "local";
@@ -574,74 +504,6 @@ async function createJob() {
     busy.value = false;
   }
 }
-const separating = ref(new Set<string>());
-async function separateJob(job: Job, kind?: "vocals" | "instrumental") {
-  if (separating.value.has(job.id)) return;
-  separating.value.add(job.id);
-  try {
-    await post(`/api/jobs/${job.id}/separate`, kind ? { kind } : {});
-    toast("正在本机分离人声和伴奏，可在任务列表查看。");
-    await refresh();
-    wakePolling();
-  } catch (e) { toast((e as Error).message); }
-  finally { separating.value.delete(job.id); }
-}
-async function retry(job: Job) {
-  if (retryingJobs.value.has(job.id)) return;
-  if (job.interrupted) {
-    page.value = "tasks";
-    await nextTick();
-    document.getElementById("task-recovery-title")?.scrollIntoView({ block: "nearest" });
-    return;
-  }
-  if (job.parentJobId) {
-    const parent = jobs.value.find((item) => item.id === job.parentJobId);
-    if (parent && parent.fileExists !== false) {
-      if (job.kind === "vocals" || job.kind === "instrumental") await separateJob(parent, job.kind);
-      else if (job.kind === "normalized") toast("这条旧任务的音量处理功能已移除。");
-      else editClip(parent, job.kind === "organized" ? "organize" : "clip");
-    }
-    else toast("原音频已移走，请先重新定位原文件再处理。");
-    return;
-  }
-  if (job.platform === "local") {
-    page.value = "workspace";
-    mode.value = "file";
-    toast("请重新选择本地文件。");
-    return;
-  }
-  try {
-    retryingJobs.value.add(job.id);
-    toast("正在重新获取资源…");
-    await post(`/api/jobs/${job.id}/retry`);
-    await refresh();
-    wakePolling();
-  } catch (e) {
-    toast((e as Error).message);
-  } finally {
-    retryingJobs.value.delete(job.id);
-  }
-}
-async function cancel(id: string) {
-  try {
-    await post(`/api/jobs/${id}/cancel`);
-    await refresh();
-  } catch (e) {
-    toast((e as Error).message);
-  }
-}
-async function clearTaskRecords(ids: string[]) {
-  jobsRevision++;
-  try {
-    const result: { removed: number } = await post("/api/jobs/clear-incomplete", { ids });
-    jobsRevision++;
-    const cleared = new Set(ids);
-    jobs.value = jobs.value.filter(job => !cleared.has(job.id));
-    toast(`已移除 ${result.removed} 条任务记录。`);
-  } finally {
-    await refresh();
-  }
-}
 function taskAction(action: "play" | "folder" | "reveal" | "clip" | "organize" | "separate" | "cancel" | "retry" | "remove-record" | "enqueue", job: Job) {
   switch (action) {
     case "play": playSingle(job); break;
@@ -669,21 +531,6 @@ function libraryAction(action: "favorite" | "group" | "clip" | "organize" | "sep
     case "folder": void openJobFolder(job); break;
   }
 }
-async function revealJob(job: Job) {
-  try {
-    await post(`/api/jobs/${job.id}/reveal`);
-  } catch (e) {
-    toast((e as Error).message);
-    await refresh();
-  }
-}
-async function openJobFolder(job: Job) {
-  try {
-    await post(`/api/jobs/${job.id}/open-folder`);
-  } catch (e) {
-    toast((e as Error).message);
-  }
-}
 async function resolveAgain() {
   page.value = "workspace";
   mode.value = "link";
@@ -702,16 +549,8 @@ function hasActiveWork() {
   const videoActive = watchingVideos.value && videos.value.some(task => task.status === "queued" || task.status === "working");
   return activeJobs.value.length > 0 || videoActive || accountPending();
 }
-function scheduleNextPoll() {
-  clearTimeout(pollTimer);
-  if (pollDisposed || document.hidden) return;
-  const interval = hasActiveWork() ? 1500 : 8000;
-  pollTimer = setTimeout(() => { void runPollTick(); }, interval);
-}
-async function runPollTick() {
-  if (pollDisposed || document.hidden || pollingActive) return;
-  pollingActive = true;
-  try {
+const polling = usePolling({
+  tick: async () => {
     const tasks: Promise<unknown>[] = [refresh()];
     if (watchingVideos.value) tasks.push(refreshVideos());
     if (qishuiQr.value && !["confirmed", "expired"].includes(qishuiQr.value.phase)) {
@@ -723,28 +562,15 @@ async function runPollTick() {
       tasks.push(loadSettings().catch(() => {}));
     }
     await Promise.allSettled(tasks);
-  } finally {
-    pollingActive = false;
-    scheduleNextPoll();
-  }
-}
+  },
+  hasActiveWork,
+  hasFastPollWork: accountPending,
+});
 function wakePolling() {
-  clearTimeout(pollTimer);
-  if (pollDisposed || document.hidden) return;
-  pollTimer = setTimeout(() => { void runPollTick(); }, 1500);
-}
-function handleVisibilityOrFocus() {
-  if (document.hidden || pollDisposed) {
-    clearTimeout(pollTimer);
-    return;
-  }
-  clearTimeout(pollTimer);
-  void runPollTick();
+  polling.wakePolling();
 }
 
 onMounted(async () => {
-  document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-  window.addEventListener("focus", handleVisibilityOrFocus);
   removeDesktopActions = onDesktopAction(action => {
     if (action.type === "settings") openSettings(lastSettingsSection());
     if (action.type === "paste" && action.text) {
@@ -771,14 +597,11 @@ onMounted(async () => {
   void api("/api/discovery/batches").then((history: { id: string; needsAttention?: boolean }[]) => {
     if (!initialDiscoveryBatch.value) initialDiscoveryBatch.value = history.find(batch => batch.needsAttention)?.id || "";
   }).catch(() => {});
-  scheduleNextPoll();
+  polling.start();
 });
 onUnmounted(() => {
-  pollDisposed = true;
-  document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-  window.removeEventListener("focus", handleVisibilityOrFocus);
+  polling.dispose();
   removeDesktopActions?.();
-  clearTimeout(pollTimer);
   clearTimeout(noticeTimer);
 });
 </script>
